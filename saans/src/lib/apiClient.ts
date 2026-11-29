@@ -1,3 +1,8 @@
+/**
+ * @file Browser-side API client for the app's own Next.js API routes.
+ * All calls accept an AbortSignal so stale requests can be cancelled when the
+ * user selects a new city or the component unmounts.
+ */
 import type { AirQualityData, GeocodeResult, PlanRequest, PlanResponse } from './schemas';
 
 /**
@@ -31,6 +36,12 @@ async function errorMessageFrom(res: Response, fallback: string): Promise<string
   }
 }
 
+/**
+ * Shared fetch wrapper. Throws {@link ApiError} on non-2xx responses.
+ * @param input - URL string
+ * @param init - RequestInit (method, headers, body, signal)
+ * @param fallbackError - Message to surface when the error body is unreadable
+ */
 async function requestJson<T>(input: string, init: RequestInit, fallbackError: string): Promise<T> {
   const res = await fetch(input, init);
   if (!res.ok) throw new ApiError(await errorMessageFrom(res, fallbackError), res.status);

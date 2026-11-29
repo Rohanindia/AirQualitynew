@@ -1,3 +1,7 @@
+/**
+ * @file Pure AQI helpers: category lookup, health advisories, daytime
+ * best/worst outdoor window search, time formatting, and dominant pollutant.
+ */
 import {
   AQI_CATEGORIES,
   DAYTIME_WINDOW,
@@ -9,6 +13,9 @@ import {
 } from './constants';
 import { meanOf } from './math';
 import type { AirQualityData } from './schemas';
+
+/** Length of an ISO-8601 date-hour prefix (`YYYY-MM-DDTHH`). */
+const ISO_HOUR_PREFIX_LENGTH = 13;
 
 /** A contiguous block of hours in the hourly forecast series. */
 export interface AqiWindow {
@@ -152,7 +159,7 @@ export function findWorstWindow(
  * @returns The index, or 0 when the hour is not in the series
  */
 export function findCurrentHourIndex(hourlyTimes: readonly string[], currentTime: string): number {
-  const hourPrefix = currentTime.slice(0, 13);
+  const hourPrefix = currentTime.slice(0, ISO_HOUR_PREFIX_LENGTH);
   const index = hourlyTimes.findIndex(t => t.startsWith(hourPrefix));
   return Math.max(0, index);
 }

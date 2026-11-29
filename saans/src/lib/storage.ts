@@ -1,11 +1,10 @@
-import { z } from 'zod';
-import { profileSchema, type Profile } from './schemas';
-
 /**
- * Browser persistence for the household profile and completed actions.
+ * @file Browser persistence for the household profile and completed actions.
  * Everything stays in `localStorage` on the user's device. Reads are
  * schema-validated so corrupted or tampered data can never crash the UI.
  */
+import { z } from 'zod';
+import { profileSchema, type Profile } from './schemas';
 
 export const STORAGE_KEYS = {
   profile: 'saans_profile',
@@ -14,8 +13,9 @@ export const STORAGE_KEYS = {
 
 /** Upper bound on remembered action IDs (the library has ~40). */
 const MAX_CHECKED_ACTIONS = 500;
+const MAX_ACTION_ID_LENGTH = 80;
 
-const checkedActionsSchema = z.array(z.string().max(80)).max(MAX_CHECKED_ACTIONS);
+const checkedActionsSchema = z.array(z.string().max(MAX_ACTION_ID_LENGTH)).max(MAX_CHECKED_ACTIONS);
 
 /** Returns `localStorage`, or null when unavailable (SSR, privacy mode, blocked). */
 function getStorage(): Storage | null {
