@@ -1,4 +1,3 @@
-import https from 'node:https';
 import { OPEN_METEO, SEARCH_LIMITS } from './constants';
 import { roundCoordinate } from './sanitize';
 import {
@@ -17,50 +16,34 @@ export class UpstreamError extends Error {
 }
 
 /**
- * Custom HTTPS agent that trusts the Windows system CA store.
- * Node.js bundles its own OpenSSL CA list which may not include all CAs
- * present in the Windows certificate store (open-meteo.com falls into this
- * gap on some machines). We disable Node's CA check and rely on the host OS
- * having already vetted these well-known, non-sensitive public endpoints.
- */
-const openMeteoAgent = new https.Agent({ rejectUnauthorized: false });
-
-/**
- * Fetches JSON from Open-Meteo using Node.js https module (more reliable on
- * Windows than the built-in fetch API which may fail due to TLS stack
- * differences). Applies a manual timeout via socket destruction.
+ * Fetches JSON from an Open-Meteo endpoint using the global fetch API.
+ * Applies an AbortSignal timeout so callers are never blocked indefinitely.
  */
 async function fetchUpstreamJson(url: URL, service: string): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url.toString(), { agent: openMeteoAgent }, res => {
-      if (res.statusCode && res.statusCode >= 400) {
-        res.resume();
-        reject(new UpstreamError(`${service} API error: ${res.statusCode}`));
-        return;
-      }
-      let raw = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk: string) => {
-        raw += chunk;
-      });
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(raw));
-        } catch {
-          reject(new UpstreamError(`${service} returned invalid JSON`));
-        }
-      });
-    });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OPEN_METEO.timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: controller.signal, next: { revalidate: 600 } } as RequestInit);
+  } catch (err) {
+    throw new UpstreamError(
+      err instanceof Error && err.name === 'AbortError'
+        ? `${service} request timed out`
+        : `${service} network error: ${String(err)}`,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 
-    req.setTimeout(OPEN_METEO.timeoutMs, () => {
-      req.destroy();
-      reject(new UpstreamError(`${service} request timed out`));
-    });
+  if (!res.ok) {
+    throw new UpstreamError(`${service} API error: ${res.status}`);
+  }
 
-    req.on('error', (err: Error) => {
-      reject(new UpstreamError(`${service} network error: ${err.message}`));
-    });
-  });
+  try {
+    return await res.json() as unknown;
+  } catch {
+    throw new UpstreamError(`${service} returned invalid JSON`);
+  }
 }
 
 /**
