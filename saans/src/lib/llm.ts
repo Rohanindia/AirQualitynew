@@ -1,9 +1,15 @@
+/**
+ * @file Server-only Groq chat-completions client for AI-personalised plans.
+ * Uses an AbortController timeout, one transient retry, and strict Zod
+ * validation; any failure returns null so callers fall back to rules.
+ */
 import { GROQ_CONFIG } from './constants';
 import { isTimeoutOrAbort } from './errors';
 import { buildUserPrompt, SYSTEM_PROMPT } from './prompts';
 import { planSchema, type AirQualityData, type Plan, type Profile } from './schemas';
 
 const LOG_PREFIX = '[llm]';
+const MAX_ATTEMPTS = 2;
 
 /** Minimal shape of an OpenAI-compatible chat-completions response. */
 interface ChatCompletionResponse {
@@ -16,8 +22,8 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-async function requestCompletion(apiKey: string, userPrompt: string): Promise<string | null> {
-  const res = await fetch(GROQ_CONFIG.url, {
+async function fetchCompletionOnce(apiKey: string, userPrompt: string): Promise<Response> {
+  return fetch(GROQ_CONFIG.url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({
@@ -32,6 +38,18 @@ async function requestCompletion(apiKey: string, userPrompt: string): Promise<st
     }),
     signal: AbortSignal.timeout(GROQ_CONFIG.timeoutMs),
   });
+}
+
+async function requestCompletion(apiKey: string, userPrompt: string): Promise<string | null> {
+  let res!: Response;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      res = await fetchCompletionOnce(apiKey, userPrompt);
+      if (res.ok || res.status < 500 || attempt === MAX_ATTEMPTS) break;
+    } catch (err) {
+      if (attempt === MAX_ATTEMPTS) throw err;
+    }
+  }
 
   if (!res.ok) throw new Error(`Groq API error: ${res.status}`);
 

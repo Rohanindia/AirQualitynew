@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { POST } from '@/app/api/plan/route';
+import { GET, POST } from '@/app/api/plan/route';
 import { RATE_LIMITS } from '@/lib/constants';
 import { generateAiPlan } from '@/lib/llm';
 import { fetchAirQuality } from '@/lib/openmeteo';
@@ -90,5 +90,13 @@ describe('POST /api/plan', () => {
     const res = await call(validBody, { 'x-real-ip': '10.0.0.1' });
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBeTruthy();
+  });
+
+  it('returns 405 for non-POST methods', async () => {
+    const res = await GET();
+    expect(res.status).toBe(405);
+    expect(res.headers.get('Allow')).toBe('POST');
+    const body = await res.json();
+    expect(body.error).toBeTruthy();
   });
 });

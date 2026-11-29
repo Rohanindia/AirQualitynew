@@ -1,4 +1,10 @@
-import { OPEN_METEO, SEARCH_LIMITS } from './constants';
+/**
+ * @file Server-side client for Open-Meteo (geocoding and CAMS air quality).
+ * All outbound requests use AbortController timeouts, one transient retry,
+ * coordinate rounding for privacy/cache reuse, and Zod response validation.
+ */
+import { CACHE_POLICY, OPEN_METEO, SEARCH_LIMITS } from './constants';
+import { isTimeoutOrAbort } from './errors';
 import { roundCoordinate } from './sanitize';
 import {
   airQualityDataSchema,
@@ -15,24 +21,46 @@ export class UpstreamError extends Error {
   }
 }
 
+const MAX_ATTEMPTS = 2;
+
 /**
- * Fetches JSON from an Open-Meteo endpoint using the global fetch API.
- * Applies an AbortSignal timeout so callers are never blocked indefinitely.
+ * Performs a single fetch attempt with an AbortController timeout.
  */
-async function fetchUpstreamJson(url: URL, service: string): Promise<unknown> {
+async function attemptUpstreamFetch(url: URL, service: string): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OPEN_METEO.timeoutMs);
-  let res: Response;
   try {
-    res = await fetch(url, { signal: controller.signal, next: { revalidate: 600 } } as RequestInit);
+    return await fetch(url, {
+      signal: controller.signal,
+      next: { revalidate: CACHE_POLICY.upstreamRevalidateSeconds },
+    } as RequestInit);
   } catch (err) {
     throw new UpstreamError(
-      err instanceof Error && err.name === 'AbortError'
+      isTimeoutOrAbort(err)
         ? `${service} request timed out`
         : `${service} network error: ${String(err)}`,
     );
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetches JSON from an Open-Meteo endpoint with timeout and one retry on
+ * transient network, timeout, or 5xx errors.
+ */
+async function fetchUpstreamJson(url: URL, service: string): Promise<unknown> {
+  let res!: Response;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      res = await attemptUpstreamFetch(url, service);
+      if (res.ok || res.status < 500 || attempt === MAX_ATTEMPTS) {
+        break;
+      }
+    } catch (err) {
+      if (attempt === MAX_ATTEMPTS) throw err;
+    }
   }
 
   if (!res.ok) {

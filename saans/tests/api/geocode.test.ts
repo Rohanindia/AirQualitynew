@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET } from '@/app/api/geocode/route';
+import { GET, POST } from '@/app/api/geocode/route';
 import { RATE_LIMITS } from '@/lib/constants';
 import { searchLocations } from '@/lib/openmeteo';
 import { clearRateLimitStore } from '@/lib/rateLimit';
@@ -37,5 +37,13 @@ describe('GET /api/geocode', () => {
   it('rate limits per IP', async () => {
     for (let i = 0; i < RATE_LIMITS.general.maxRequests; i++) await call('?q=Pune', '8.8.8.8');
     expect((await call('?q=Pune', '8.8.8.8')).status).toBe(429);
+  });
+
+  it('returns 405 for non-GET methods', async () => {
+    const res = await POST();
+    expect(res.status).toBe(405);
+    expect(res.headers.get('Allow')).toBe('GET');
+    const body = await res.json();
+    expect(body.error).toBeTruthy();
   });
 });

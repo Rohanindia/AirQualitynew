@@ -101,8 +101,9 @@ describe('selectActions — household fit', () => {
     expect(plan(180).communityActions).toHaveLength(0);
   });
 
-  it('hides medium-cost purchases on a free budget', () => {
-    expect(allActions(plan(200)).some(a => a.cost === 'medium')).toBe(false);
+  it('hides medium-cost purchases on free and low budgets', () => {
+    expect(allActions(plan(200, { budget: 'free' })).some(a => a.cost === 'medium')).toBe(false);
+    expect(allActions(plan(200, { budget: 'low' })).some(a => a.cost === 'medium')).toBe(false);
   });
 
   it('treats using an owned purifier as free', () => {

@@ -64,6 +64,12 @@ const LANGUAGE_NAMES: Readonly<Record<Profile['language'], string>> = {
   hi: 'Hindi (Devanagari script)',
 };
 
+const BUDGET_GUIDANCE: Readonly<Record<Profile['budget'], string>> = {
+  free: 'free — STRICTLY free actions only (cost: "free"); never suggest any purchase.',
+  low: 'low — low-cost actions under ₹2,000 only; never suggest expensive appliances.',
+  flexible: 'flexible — free, low, or medium-cost actions are all acceptable.',
+};
+
 function describeProfile(profile: Profile): string {
   return [
     `Mode: ${profile.mode}`,
@@ -75,7 +81,7 @@ function describeProfile(profile: Profile): string {
     `Cooking fuel: ${profile.cookingFuel}`,
     `Winter heating: ${profile.winterHeating}`,
     `Has air purifier: ${profile.hasAirPurifier}`,
-    `Budget: ${profile.budget}`,
+    `Budget: ${BUDGET_GUIDANCE[profile.budget]}`,
   ].join('\n');
 }
 

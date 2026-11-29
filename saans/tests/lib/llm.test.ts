@@ -73,10 +73,17 @@ describe('generateAiPlan', () => {
     );
   });
 
+  it('retries once on a transient 5xx or network failure and succeeds', async () => {
+    const plan = makePlan();
+    fetchMock.mockRejectedValueOnce(new Error('transient')).mockResolvedValueOnce(completion(plan));
+    expect(await run()).toEqual(plan);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('returns null on unexpected errors, including non-Error values', async () => {
-    fetchMock.mockRejectedValueOnce(new Error('network down'));
+    fetchMock.mockRejectedValue(new Error('network down'));
     expect(await run()).toBeNull();
-    fetchMock.mockRejectedValueOnce('weird');
+    fetchMock.mockRejectedValue('weird');
     expect(await run()).toBeNull();
     expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining('weird'));
   });

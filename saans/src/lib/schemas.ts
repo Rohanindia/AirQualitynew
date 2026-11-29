@@ -94,21 +94,23 @@ export type AirQualityData = z.infer<typeof airQualityDataSchema>;
 
 // ─── Household profile ──────────────────────────────────────────────────────
 
-export const profileSchema = z.object({
-  mode: z.enum(PROFILE_MODES).default('family'),
-  childrenUnder12: z.coerce.number().int().min(0).max(20).default(0),
-  seniors60Plus: z.coerce.number().int().min(0).max(20).default(0),
-  hasSensitiveMember: z.boolean().default(false),
-  commuteMode: z.enum(COMMUTE_MODES).default('bus'),
-  commuteKm: z.coerce.number().min(0).max(200).default(0),
-  commuteDaysPerWeek: z.coerce.number().int().min(0).max(7).default(5),
-  homeType: z.enum(HOME_TYPES).default('apartment'),
-  cookingFuel: z.enum(COOKING_FUELS).default('lpg-png'),
-  winterHeating: z.enum(HEATING_TYPES).default('none'),
-  hasAirPurifier: z.boolean().default(false),
-  budget: z.enum(BUDGETS).default('free'),
-  language: z.enum(LANGUAGES).default('en'),
-});
+export const profileSchema = z
+  .object({
+    mode: z.enum(PROFILE_MODES).default('family'),
+    childrenUnder12: z.coerce.number().int().min(0).max(20).default(0),
+    seniors60Plus: z.coerce.number().int().min(0).max(20).default(0),
+    hasSensitiveMember: z.boolean().default(false),
+    commuteMode: z.enum(COMMUTE_MODES).default('bus'),
+    commuteKm: z.coerce.number().min(0).max(200).default(0),
+    commuteDaysPerWeek: z.coerce.number().int().min(0).max(7).default(5),
+    homeType: z.enum(HOME_TYPES).default('apartment'),
+    cookingFuel: z.enum(COOKING_FUELS).default('lpg-png'),
+    winterHeating: z.enum(HEATING_TYPES).default('none'),
+    hasAirPurifier: z.boolean().default(false),
+    budget: z.enum(BUDGETS).default('free'),
+    language: z.enum(LANGUAGES).default('en'),
+  })
+  .strict();
 export type Profile = z.infer<typeof profileSchema>;
 
 // ─── Plan ───────────────────────────────────────────────────────────────────
@@ -150,16 +152,18 @@ export type Plan = z.infer<typeof planSchema>;
 // ─── API contracts ──────────────────────────────────────────────────────────
 
 /** POST /api/plan body. The place name is sanitised during parsing. */
-export const planRequestSchema = z.object({
-  lat: latitude,
-  lon: longitude,
-  locationName: z
-    .string()
-    .max(MAX_LOCATION_NAME_LENGTH)
-    .transform(sanitizeLocationName)
-    .default(FALLBACK_LOCATION_NAME),
-  profile: profileSchema,
-});
+export const planRequestSchema = z
+  .object({
+    lat: latitude,
+    lon: longitude,
+    locationName: z
+      .string()
+      .max(MAX_LOCATION_NAME_LENGTH)
+      .transform(sanitizeLocationName)
+      .default(FALLBACK_LOCATION_NAME),
+    profile: profileSchema,
+  })
+  .strict();
 export type PlanRequest = z.input<typeof planRequestSchema>;
 
 export const planResponseSchema = z.object({

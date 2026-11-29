@@ -24,6 +24,7 @@ describe('profileSchema', () => {
     { childrenUnder12: 25 },
     { commuteDaysPerWeek: 8 },
     { childrenUnder12: 1.5 },
+    { unknownField: 'unexpected' },
   ])('rejects %o', input => {
     expect(profileSchema.safeParse(input).success).toBe(false);
   });
@@ -85,6 +86,10 @@ describe('planRequestSchema', () => {
 
   it('accepts a valid request', () => {
     expect(planRequestSchema.safeParse(valid).success).toBe(true);
+  });
+
+  it('rejects unknown top-level keys', () => {
+    expect(planRequestSchema.safeParse({ ...valid, extraKey: 123 }).success).toBe(false);
   });
 
   it('sanitises the place name', () => {

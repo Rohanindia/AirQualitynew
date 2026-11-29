@@ -1,9 +1,22 @@
+/**
+ * @file GET /api/geocode — Place suggestions for a search query.
+ * Proxies Open-Meteo geocoding server-side so no third-party origin is
+ * exposed to the browser's CSP connect-src.
+ */
 import { NextResponse, type NextRequest } from 'next/server';
 import { CDN_CACHE_HEADERS, enforceRateLimit, jsonError } from '@/lib/http';
 import { searchLocations } from '@/lib/openmeteo';
 import { geocodeQuerySchema } from '@/lib/schemas';
 
 export const runtime = 'nodejs';
+
+/**
+ * Rejects all non-GET methods with 405 Method Not Allowed.
+ */
+export function POST() {
+  return jsonError('Method not allowed.', 405, { Allow: 'GET' });
+}
+export { POST as PUT, POST as PATCH, POST as DELETE };
 
 /**
  * GET /api/geocode?q=..

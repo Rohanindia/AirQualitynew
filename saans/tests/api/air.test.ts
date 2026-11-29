@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET } from '@/app/api/air/route';
+import { GET, POST, PUT, PATCH, DELETE } from '@/app/api/air/route';
 import { RATE_LIMITS } from '@/lib/constants';
 import { fetchAirQuality } from '@/lib/openmeteo';
 import { clearRateLimitStore } from '@/lib/rateLimit';
@@ -40,5 +40,18 @@ describe('GET /api/air', () => {
   it('rate limits per IP', async () => {
     for (let i = 0; i < RATE_LIMITS.general.maxRequests; i++) await call('?lat=1&lon=1', '9.9.9.9');
     expect((await call('?lat=1&lon=1', '9.9.9.9')).status).toBe(429);
+  });
+
+  it.each([
+    ['POST', POST],
+    ['PUT', PUT],
+    ['PATCH', PATCH],
+    ['DELETE', DELETE],
+  ])('returns 405 for %s requests', async (_method, handler) => {
+    const res = await handler();
+    expect(res.status).toBe(405);
+    expect(res.headers.get('Allow')).toBe('GET');
+    const body = await res.json();
+    expect(body.error).toBeTruthy();
   });
 });

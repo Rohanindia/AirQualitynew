@@ -82,7 +82,7 @@ function effectiveCost(action: Action, profile: Profile): ActionCost {
 function fitsHousehold(action: Action, profile: Profile): boolean {
   if (action.category === 'community-action' && profile.mode !== 'community') return false;
   if (action.category === 'commute' && profile.commuteMode === 'work-from-home') return false;
-  if (profile.budget === 'free' && effectiveCost(action, profile) === 'medium') return false;
+  if (profile.budget !== 'flexible' && effectiveCost(action, profile) === 'medium') return false;
   return PROFILE_RULES[action.id]?.(profile) ?? true;
 }
 

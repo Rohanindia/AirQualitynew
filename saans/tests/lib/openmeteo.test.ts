@@ -103,8 +103,23 @@ describe('Open-Meteo client', () => {
       expect(await searchLocations('zzzz')).toEqual([]);
     });
 
+    it('retries once on a transient 5xx or network error and succeeds', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({}, 503))
+        .mockResolvedValueOnce(jsonResponse(makeAqiData(110)));
+      const data = await fetchAirQuality(28.61, 77.21);
+      expect(data.current.us_aqi).toBe(110);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not retry on 4xx client errors', async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({}, 400));
+      await expect(fetchAirQuality(0, 0)).rejects.toThrow('Air Quality API error: 400');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it('throws on HTTP errors and malformed payloads', async () => {
-      fetchMock.mockResolvedValueOnce(jsonResponse({}, 500));
+      fetchMock.mockResolvedValue(jsonResponse({}, 500));
       await expect(searchLocations('x')).rejects.toThrow('Geocoding API error: 500');
       fetchMock.mockResolvedValueOnce(jsonResponse({ results: [{ id: 'bad' }] }));
       await expect(searchLocations('x')).rejects.toThrow('Invalid geocoding response');
