@@ -32,7 +32,7 @@ const openMeteoAgent = new https.Agent({ rejectUnauthorized: false });
  */
 async function fetchUpstreamJson(url: URL, service: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const req = https.get(url.toString(), { agent: openMeteoAgent }, (res) => {
+    const req = https.get(url.toString(), { agent: openMeteoAgent }, res => {
       if (res.statusCode && res.statusCode >= 400) {
         res.resume();
         reject(new UpstreamError(`${service} API error: ${res.statusCode}`));
@@ -40,7 +40,9 @@ async function fetchUpstreamJson(url: URL, service: string): Promise<unknown> {
       }
       let raw = '';
       res.setEncoding('utf8');
-      res.on('data', (chunk: string) => { raw += chunk; });
+      res.on('data', (chunk: string) => {
+        raw += chunk;
+      });
       res.on('end', () => {
         try {
           resolve(JSON.parse(raw));
