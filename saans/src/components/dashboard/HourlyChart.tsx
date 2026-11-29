@@ -14,6 +14,7 @@ interface HourlyChartProps {
 
 const HEADING_ID = 'forecast-heading';
 const VIEW_ID = 'forecast-view';
+const CHART_TITLE_ID = 'forecast-chart-title';
 const AXIS_TEXT = { fontSize: 10, fill: 'var(--color-muted)' } as const;
 
 function describeSeries(values: ReadonlyArray<number | null>): string {
@@ -62,9 +63,11 @@ export default function HourlyChart({ hourlyAqi, currentIndex }: HourlyChartProp
             width="100%"
             viewBox={`0 0 ${width} ${height}`}
             role="img"
-            aria-label={describeSeries(values)}
+            aria-labelledby={CHART_TITLE_ID}
             className="min-w-[320px]"
           >
+            {/* SVG <title> for screen readers that prefer it over aria-labelledby */}
+            <title id={CHART_TITLE_ID}>{describeSeries(values)}</title>
             {chart.bands.map(band => (
               <rect
                 key={band.key}
