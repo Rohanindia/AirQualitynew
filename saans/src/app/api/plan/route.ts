@@ -1,70 +1,39 @@
-import { type NextRequest, NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
+import { MAX_PLAN_BODY_BYTES } from '@/lib/constants';
+import {
+  enforceRateLimit,
+  hasJsonContentType,
+  isSameOrigin,
+  jsonError,
+  NO_STORE_HEADERS,
+  readJsonBody,
+} from '@/lib/http';
+import { createPlan } from '@/lib/planService';
 import { planRequestSchema } from '@/lib/schemas';
-import { fetchAirQuality } from '@/lib/openmeteo';
-import { generateAiPlan } from '@/lib/llm';
-import { generateRuleBasedPlan } from '@/lib/rules';
-import { checkRateLimit } from '@/lib/rateLimit';
 
 export const runtime = 'nodejs';
 
+/**
+ * POST /api/plan
+ * Builds a personalised plan (AI first, deterministic rules as fallback).
+ */
 export async function POST(request: NextRequest) {
-  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-  const { allowed, retryAfterMs } = checkRateLimit(ip, 'plan');
+  if (!isSameOrigin(request)) return jsonError('Cross-origin requests are not allowed.', 403);
+  if (!hasJsonContentType(request)) return jsonError('Content-Type must be application/json.', 415);
 
-  if (!allowed) {
-    return NextResponse.json(
-      { error: 'Too many requests. Please wait before trying again.' },
-      {
-        status: 429,
-        headers: { 'Retry-After': Math.ceil(retryAfterMs / 1000).toString() },
-      },
-    );
-  }
+  const limited = enforceRateLimit(request, 'plan');
+  if (limited) return limited;
 
-  let body: unknown;
+  const body = await readJsonBody(request, MAX_PLAN_BODY_BYTES);
+  if (!body.ok) return body.response;
+
+  const parsed = planRequestSchema.safeParse(body.value);
+  if (!parsed.success) return jsonError('Invalid request parameters.', 400);
+
   try {
-    body = await request.json();
+    const plan = await createPlan(parsed.data);
+    return NextResponse.json(plan, { headers: NO_STORE_HEADERS });
   } catch {
-    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+    return jsonError('Air quality data unavailable.', 502);
   }
-
-  const parsed = planRequestSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request parameters.' }, { status: 400 });
-  }
-
-  const { lat, lon, locationName, profile } = parsed.data;
-
-  // Server re-fetches AQI — never trusts client-supplied AQI values
-  let aqiData;
-  try {
-    aqiData = await fetchAirQuality(lat, lon);
-  } catch {
-    return NextResponse.json({ error: 'Air quality data unavailable.' }, { status: 502 });
-  }
-
-  // Try AI plan first, fall back to rules
-  const aiPlan = await generateAiPlan(aqiData, profile, locationName);
-
-  if (aiPlan) {
-    return NextResponse.json({
-      source: 'ai',
-      plan: aiPlan,
-      aqi: aqiData,
-    });
-  }
-
-  // Deterministic fallback
-  const rulesPlan = generateRuleBasedPlan(aqiData, profile, locationName);
-  const note =
-    profile.language === 'hi'
-      ? 'AI generation unavailable; showing English rule-based plan.'
-      : undefined;
-
-  return NextResponse.json({
-    source: 'rules',
-    plan: rulesPlan,
-    aqi: aqiData,
-    ...(note ? { note } : {}),
-  });
 }

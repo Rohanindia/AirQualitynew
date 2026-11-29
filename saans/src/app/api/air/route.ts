@@ -1,40 +1,29 @@
-import { type NextRequest, NextResponse } from 'next/server';
-import { airQuerySchema } from '@/lib/schemas';
+import { NextResponse, type NextRequest } from 'next/server';
+import { CDN_CACHE_HEADERS, enforceRateLimit, jsonError } from '@/lib/http';
 import { fetchAirQuality } from '@/lib/openmeteo';
-import { checkRateLimit } from '@/lib/rateLimit';
+import { airQuerySchema } from '@/lib/schemas';
 
 export const runtime = 'nodejs';
 
+/**
+ * GET /api/air?lat=..&lon=..
+ * Returns current AQI and a 48-hour hourly forecast for a coordinate.
+ */
 export async function GET(request: NextRequest) {
-  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-  const { allowed, retryAfterMs } = checkRateLimit(ip, 'general');
-
-  if (!allowed) {
-    return NextResponse.json(
-      { error: 'Too many requests. Please wait before trying again.' },
-      {
-        status: 429,
-        headers: { 'Retry-After': Math.ceil(retryAfterMs / 1000).toString() },
-      },
-    );
-  }
+  const limited = enforceRateLimit(request, 'general');
+  if (limited) return limited;
 
   const { searchParams } = request.nextUrl;
   const parsed = airQuerySchema.safeParse({
     lat: searchParams.get('lat'),
     lon: searchParams.get('lon'),
   });
-
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid lat/lon parameters.' }, { status: 400 });
-  }
+  if (!parsed.success) return jsonError('Invalid lat/lon parameters.', 400);
 
   try {
     const data = await fetchAirQuality(parsed.data.lat, parsed.data.lon);
-    return NextResponse.json(data, {
-      headers: { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=1200' },
-    });
+    return NextResponse.json(data, { headers: CDN_CACHE_HEADERS });
   } catch {
-    return NextResponse.json({ error: 'Air quality service unavailable.' }, { status: 502 });
+    return jsonError('Air quality service unavailable.', 502);
   }
 }

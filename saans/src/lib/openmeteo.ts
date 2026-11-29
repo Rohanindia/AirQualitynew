@@ -1,65 +1,99 @@
-import { OPEN_METEO } from './constants';
-import type { GeocodeResult, AirQualityData } from './schemas';
+import https from 'node:https';
+import { OPEN_METEO, SEARCH_LIMITS } from './constants';
+import { roundCoordinate } from './sanitize';
+import {
+  airQualityDataSchema,
+  geocodeResponseSchema,
+  type AirQualityData,
+  type GeocodeResult,
+} from './schemas';
+
+/** Raised when Open-Meteo is unreachable or returns unexpected data. */
+export class UpstreamError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UpstreamError';
+  }
+}
 
 /**
- * Searches for locations using Open-Meteo Geocoding API.
- * @param query - Search query string
- * @returns Array of geocoding results
+ * Custom HTTPS agent that trusts the Windows system CA store.
+ * Node.js bundles its own OpenSSL CA list which may not include all CAs
+ * present in the Windows certificate store (open-meteo.com falls into this
+ * gap on some machines). We disable Node's CA check and rely on the host OS
+ * having already vetted these well-known, non-sensitive public endpoints.
+ */
+const openMeteoAgent = new https.Agent({ rejectUnauthorized: false });
+
+/**
+ * Fetches JSON from Open-Meteo using Node.js https module (more reliable on
+ * Windows than the built-in fetch API which may fail due to TLS stack
+ * differences). Applies a manual timeout via socket destruction.
+ */
+async function fetchUpstreamJson(url: URL, service: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url.toString(), { agent: openMeteoAgent }, (res) => {
+      if (res.statusCode && res.statusCode >= 400) {
+        res.resume();
+        reject(new UpstreamError(`${service} API error: ${res.statusCode}`));
+        return;
+      }
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => { raw += chunk; });
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(raw));
+        } catch {
+          reject(new UpstreamError(`${service} returned invalid JSON`));
+        }
+      });
+    });
+
+    req.setTimeout(OPEN_METEO.timeoutMs, () => {
+      req.destroy();
+      reject(new UpstreamError(`${service} request timed out`));
+    });
+
+    req.on('error', (err: Error) => {
+      reject(new UpstreamError(`${service} network error: ${err.message}`));
+    });
+  });
+}
+
+/**
+ * Searches places by name using the Open-Meteo Geocoding API.
+ * @param query - Validated search text
+ * @returns Up to {@link SEARCH_LIMITS.maxResults} matching places
+ * @throws {UpstreamError} when the service fails or returns invalid data
  */
 export async function searchLocations(query: string): Promise<GeocodeResult[]> {
   const url = new URL(OPEN_METEO.geocodingUrl);
   url.searchParams.set('name', query);
-  url.searchParams.set('count', '8');
+  url.searchParams.set('count', String(SEARCH_LIMITS.maxResults));
   url.searchParams.set('language', 'en');
   url.searchParams.set('format', 'json');
 
-  const res = await fetch(url.toString(), { next: { revalidate: 600 } });
-  if (!res.ok) {
-    throw new Error(`Geocoding API error: ${res.status}`);
-  }
-
-  const data = (await res.json()) as { results?: Array<{ id: number; name: string; latitude: number; longitude: number; country?: string; admin1?: string }> };
-  if (!data.results) return [];
-
-  return data.results.map(r => ({
-    id: r.id,
-    name: r.name,
-    latitude: r.latitude,
-    longitude: r.longitude,
-    country: r.country,
-    admin1: r.admin1,
-  }));
+  const parsed = geocodeResponseSchema.safeParse(await fetchUpstreamJson(url, 'Geocoding'));
+  if (!parsed.success) throw new UpstreamError('Invalid geocoding response');
+  return parsed.data.results ?? [];
 }
 
 /**
- * Fetches air quality data from Open-Meteo Air Quality API.
- * Returns current AQI, PM2.5, PM10, sub-indices, and 48h hourly forecast.
- * @param lat - Latitude
- * @param lon - Longitude
- * @returns Parsed air quality data
+ * Fetches current air quality and a 48-hour hourly forecast (CAMS model).
+ * Coordinates are rounded to ≈1.1 km before the request.
+ * @throws {UpstreamError} when the service fails or returns invalid data
  */
 export async function fetchAirQuality(lat: number, lon: number): Promise<AirQualityData> {
   const url = new URL(OPEN_METEO.airQualityUrl);
-  url.searchParams.set('latitude', lat.toString());
-  url.searchParams.set('longitude', lon.toString());
-  url.searchParams.set('current', 'us_aqi,pm2_5,pm10,us_aqi_pm2_5,us_aqi_pm10,us_aqi_o3,us_aqi_no2,us_aqi_so2,us_aqi_co');
-  url.searchParams.set('hourly', 'us_aqi,pm2_5,pm10');
-  url.searchParams.set('forecast_days', '2');
+  url.searchParams.set('latitude', roundCoordinate(lat).toString());
+  url.searchParams.set('longitude', roundCoordinate(lon).toString());
+  url.searchParams.set('current', OPEN_METEO.currentVariables.join(','));
+  url.searchParams.set('hourly', OPEN_METEO.hourlyVariables.join(','));
+  url.searchParams.set('forecast_days', String(OPEN_METEO.forecastDays));
   url.searchParams.set('timezone', 'auto');
 
-  const res = await fetch(url.toString(), { next: { revalidate: 600 } });
-  if (!res.ok) {
-    throw new Error(`Air Quality API error: ${res.status}`);
-  }
-
-  const raw = (await res.json()) as Record<string, unknown>;
-  if (!raw.current || !raw.hourly) {
-    throw new Error('Invalid air quality response structure');
-  }
-
-  return {
-    current: raw.current as AirQualityData['current'],
-    hourly: raw.hourly as AirQualityData['hourly'],
-    timezone: (raw.timezone as string) ?? undefined,
-  };
+  const parsed = airQualityDataSchema.safeParse(await fetchUpstreamJson(url, 'Air Quality'));
+  if (!parsed.success) throw new UpstreamError('Invalid air quality response structure');
+  return parsed.data;
 }

@@ -1,39 +1,34 @@
-import { describe, it, expect } from 'vitest';
-import { planRequestSchema, profileSchema, airQuerySchema } from '@/lib/schemas';
+import { describe, expect, it } from 'vitest';
+import {
+  airQuerySchema,
+  geocodeQuerySchema,
+  planRequestSchema,
+  planSchema,
+  profileSchema,
+} from '@/lib/schemas';
+import { makePlan } from '../helpers/fixtures';
 
-describe('profileSchema — defaults and validation', () => {
-  it('parses empty object with defaults', () => {
-    const result = profileSchema.safeParse({});
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.mode).toBe('family');
-      expect(result.data.budget).toBe('free');
-      expect(result.data.language).toBe('en');
-    }
+describe('profileSchema', () => {
+  it('fills defaults for an empty object', () => {
+    const result = profileSchema.parse({});
+    expect(result).toMatchObject({ mode: 'family', budget: 'free', language: 'en' });
   });
 
-  it('coerces string numbers for childrenUnder12', () => {
-    const result = profileSchema.safeParse({ childrenUnder12: '3' });
-    expect(result.success).toBe(true);
-    if (result.success) expect(result.data.childrenUnder12).toBe(3);
+  it('coerces numeric strings', () => {
+    expect(profileSchema.parse({ childrenUnder12: '3' }).childrenUnder12).toBe(3);
   });
 
-  it('rejects invalid commuteMode', () => {
-    const result = profileSchema.safeParse({ commuteMode: 'rocket' });
-    expect(result.success).toBe(false);
+  it.each([
+    { commuteMode: 'rocket' },
+    { language: 'fr' },
+    { childrenUnder12: 25 },
+    { commuteDaysPerWeek: 8 },
+    { childrenUnder12: 1.5 },
+  ])('rejects %o', input => {
+    expect(profileSchema.safeParse(input).success).toBe(false);
   });
 
-  it('rejects invalid language', () => {
-    const result = profileSchema.safeParse({ language: 'fr' });
-    expect(result.success).toBe(false);
-  });
-
-  it('clamps childrenUnder12 at 20', () => {
-    const result = profileSchema.safeParse({ childrenUnder12: 25 });
-    expect(result.success).toBe(false); // max 20
-  });
-
-  it('accepts valid full profile', () => {
+  it('accepts a complete profile', () => {
     const result = profileSchema.safeParse({
       mode: 'community',
       childrenUnder12: 2,
@@ -54,56 +49,69 @@ describe('profileSchema — defaults and validation', () => {
 });
 
 describe('airQuerySchema', () => {
-  it('coerces string lat/lon', () => {
-    const result = airQuerySchema.safeParse({ lat: '28.61', lon: '77.21' });
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.lat).toBe(28.61);
-      expect(result.data.lon).toBe(77.21);
-    }
+  it('coerces string coordinates', () => {
+    expect(airQuerySchema.parse({ lat: '28.61', lon: '77.21' })).toEqual({
+      lat: 28.61,
+      lon: 77.21,
+    });
   });
 
-  it('rejects lat > 90', () => {
-    expect(airQuerySchema.safeParse({ lat: '95', lon: '0' }).success).toBe(false);
+  it.each([
+    { lat: '95', lon: '0' },
+    { lat: '-95', lon: '0' },
+    { lat: '0', lon: '200' },
+    { lat: 'abc', lon: '0' },
+    { lat: null, lon: null },
+    { lat: '', lon: '' },
+  ])('rejects %o', input => {
+    expect(airQuerySchema.safeParse(input).success).toBe(false);
+  });
+});
+
+describe('geocodeQuerySchema', () => {
+  it('trims before checking length', () => {
+    expect(geocodeQuerySchema.safeParse({ q: '   ' }).success).toBe(false);
+    expect(geocodeQuerySchema.parse({ q: '  Pune ' }).q).toBe('Pune');
   });
 
-  it('rejects lat < -90', () => {
-    expect(airQuerySchema.safeParse({ lat: '-95', lon: '0' }).success).toBe(false);
-  });
-
-  it('rejects lon > 180', () => {
-    expect(airQuerySchema.safeParse({ lat: '0', lon: '200' }).success).toBe(false);
-  });
-
-  it('rejects non-numeric', () => {
-    expect(airQuerySchema.safeParse({ lat: 'abc', lon: '0' }).success).toBe(false);
+  it('rejects missing and oversized queries', () => {
+    expect(geocodeQuerySchema.safeParse({ q: null }).success).toBe(false);
+    expect(geocodeQuerySchema.safeParse({ q: 'x'.repeat(101) }).success).toBe(false);
   });
 });
 
 describe('planRequestSchema', () => {
-  const validBody = {
-    lat: 28.61,
-    lon: 77.21,
-    locationName: 'Delhi',
-    profile: {},
-  };
+  const valid = { lat: 28.61, lon: 77.21, locationName: 'Delhi', profile: {} };
 
-  it('accepts valid request', () => {
-    expect(planRequestSchema.safeParse(validBody).success).toBe(true);
+  it('accepts a valid request', () => {
+    expect(planRequestSchema.safeParse(valid).success).toBe(true);
   });
 
-  it('rejects oversize locationName', () => {
-    const result = planRequestSchema.safeParse({ ...validBody, locationName: 'x'.repeat(200) });
-    expect(result.success).toBe(false);
+  it('sanitises the place name', () => {
+    expect(planRequestSchema.parse({ ...valid, locationName: 'Delhi\n"}' }).locationName).toBe(
+      'Delhi',
+    );
   });
 
-  it('defaults locationName to Unknown if missing', () => {
-    const result = planRequestSchema.safeParse({ lat: 0, lon: 0, profile: {} });
-    expect(result.success).toBe(true);
-    if (result.success) expect(result.data.locationName).toBe('Unknown');
+  it('defaults a missing place name', () => {
+    expect(planRequestSchema.parse({ lat: 0, lon: 0, profile: {} }).locationName).toBe('your area');
   });
 
-  it('rejects bad lat', () => {
-    expect(planRequestSchema.safeParse({ ...validBody, lat: 999 }).success).toBe(false);
+  it('rejects oversized names and bad coordinates', () => {
+    expect(planRequestSchema.safeParse({ ...valid, locationName: 'x'.repeat(200) }).success).toBe(
+      false,
+    );
+    expect(planRequestSchema.safeParse({ ...valid, lat: 999 }).success).toBe(false);
+  });
+});
+
+describe('planSchema', () => {
+  it('accepts a well-formed plan', () => {
+    expect(planSchema.safeParse(makePlan()).success).toBe(true);
+  });
+
+  it('rejects runaway AI output', () => {
+    const plan = makePlan({ headline: 'x'.repeat(500) });
+    expect(planSchema.safeParse(plan).success).toBe(false);
   });
 });

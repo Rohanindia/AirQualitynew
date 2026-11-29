@@ -1,142 +1,212 @@
-import { AQI_CATEGORIES, type AqiCategory } from './constants';
+import {
+  AQI_CATEGORIES,
+  DAYTIME_WINDOW,
+  HOURS_PER_DAY,
+  POLLUTANT_LABELS,
+  type AqiCategory,
+  type AqiCategoryLabel,
+  type PollutantKey,
+} from './constants';
+import { meanOf } from './math';
+import type { AirQualityData } from './schemas';
+
+/** A contiguous block of hours in the hourly forecast series. */
+export interface AqiWindow {
+  /** Index of the first hour in the hourly series (0 = midnight of day one). */
+  startIndex: number;
+  /** Hour of day (0–23) at which the window starts. */
+  startHour: number;
+  /** 0 for today, 1 for tomorrow. */
+  dayOffset: number;
+  /** Rounded mean AQI across the window. */
+  avgAqi: number;
+}
+
+/** Restricts the window search to part of the hourly series. */
+export interface WindowSearchOptions {
+  /** First series index that may start a window (default 0). */
+  fromIndex?: number;
+  /** How many hours from `fromIndex` to search (default 24). */
+  horizonHours?: number;
+}
+
+type WindowPreference = 'cleanest' | 'dirtiest';
+
+const LAST_CATEGORY = AQI_CATEGORIES[AQI_CATEGORIES.length - 1];
 
 /**
- * Returns the AQI category for a given AQI value.
- * @param aqi - US AQI value (0-500+)
- * @returns The matching AQI category
+ * Returns the US AQI category for a value. Values are rounded and negative
+ * numbers clamp to "Good"; anything above the scale is "Hazardous".
+ * @param aqi - US AQI value (0–500+)
  */
 export function getAqiCategory(aqi: number): AqiCategory {
-  const clamped = Math.max(0, Math.round(aqi));
-  const category = AQI_CATEGORIES.find(c => clamped >= c.min && clamped <= c.max);
-  return category ?? AQI_CATEGORIES[AQI_CATEGORIES.length - 1];
+  const rounded = Math.max(0, Math.round(aqi));
+  return AQI_CATEGORIES.find(c => rounded >= c.min && rounded <= c.max) ?? LAST_CATEGORY;
 }
 
 /**
- * Returns the AQI icon SVG path data for a given category label.
- * Uses distinct shapes so meaning is never conveyed by color alone.
+ * Index of a category on the AQI scale (0 = Good … 5 = Hazardous).
  */
-export function getAqiIcon(label: string): string {
-  switch (label) {
-    case 'Good':
-      return 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1 15l-5-5 1.41-1.41L11 14.17l7.59-7.59L20 8l-9 9z';
-    case 'Moderate':
-      return 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z';
-    case 'Unhealthy for Sensitive Groups':
-      return 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
-    case 'Unhealthy':
-      return 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z';
-    case 'Very Unhealthy':
-      return 'M12 2L1 21h22L12 2zm0 3.5L19.5 19h-15L12 5.5zM11 10v4h2v-4h-2zm0 6v2h2v-2h-2z';
-    case 'Hazardous':
-      return 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z';
-    default:
-      return 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z';
-  }
+export function getAqiCategoryIndex(aqi: number): number {
+  return AQI_CATEGORIES.indexOf(getAqiCategory(aqi));
 }
+
+/** Advisory shown to the general public for each category. */
+const GENERAL_ADVISORIES: Readonly<Record<AqiCategoryLabel, string>> = {
+  Good: 'Air quality is good. A great time to open windows and exercise outdoors.',
+  Moderate: 'Air quality is acceptable for most people. Enjoy your day.',
+  'Unhealthy for Sensitive Groups':
+    'Consider reducing prolonged outdoor exertion. Sensitive groups should stay indoors.',
+  Unhealthy:
+    'Everyone should reduce outdoor exertion. Use an N95 mask if going outside. Keep windows closed.',
+  'Very Unhealthy':
+    'Avoid outdoor activity. Run air purifiers indoors. Use a well-fitted N95 mask if you must go outside.',
+  Hazardous:
+    'Emergency conditions. Stay indoors with air purifier running. Seal windows. Only go outside with N95 if absolutely necessary.',
+};
+
+/** Stricter wording for households with a sensitive member, where it differs. */
+const SENSITIVE_ADVISORIES: Readonly<Partial<Record<AqiCategoryLabel, string>>> = {
+  Moderate:
+    'Air quality is acceptable. Sensitive individuals should consider reducing prolonged outdoor exertion.',
+  'Unhealthy for Sensitive Groups':
+    'Sensitive groups should avoid prolonged outdoor exertion. Keep windows closed.',
+};
 
 /**
  * Returns a one-line advisory for the current AQI level.
+ * @param aqi - Current US AQI
+ * @param hasSensitive - Whether the household includes a sensitive member
  */
 export function getAdvisory(aqi: number, hasSensitive: boolean): string {
-  const cat = getAqiCategory(aqi);
-  if (cat.label === 'Good') {
-    return 'Air quality is good. A great time to open windows and exercise outdoors.';
+  const { label } = getAqiCategory(aqi);
+  const sensitiveAdvice = hasSensitive ? SENSITIVE_ADVISORIES[label] : undefined;
+  return sensitiveAdvice ?? GENERAL_ADVISORIES[label];
+}
+
+function isDaytimeStart(index: number): boolean {
+  const hour = index % HOURS_PER_DAY;
+  return hour >= DAYTIME_WINDOW.firstStartHour && hour <= DAYTIME_WINDOW.lastStartHour;
+}
+
+function windowMean(hourly: ReadonlyArray<number | null>, start: number): number | null {
+  const slice = hourly.slice(start, start + DAYTIME_WINDOW.lengthHours);
+  if (slice.length < DAYTIME_WINDOW.lengthHours || slice.some(v => v == null)) return null;
+  return meanOf(slice);
+}
+
+function findWindow(
+  hourly: ReadonlyArray<number | null>,
+  preference: WindowPreference,
+  { fromIndex = 0, horizonHours = HOURS_PER_DAY }: WindowSearchOptions,
+): AqiWindow | null {
+  let best: { index: number; mean: number } | null = null;
+  const lastIndex = Math.min(hourly.length, fromIndex + horizonHours);
+
+  for (let index = Math.max(0, fromIndex); index < lastIndex; index++) {
+    if (!isDaytimeStart(index)) continue;
+    const mean = windowMean(hourly, index);
+    if (mean == null) continue;
+    const isBetter =
+      best == null || (preference === 'cleanest' ? mean < best.mean : mean > best.mean);
+    if (isBetter) best = { index, mean };
   }
-  if (cat.label === 'Moderate') {
-    return hasSensitive
-      ? 'Air quality is acceptable. Sensitive individuals should consider reducing prolonged outdoor exertion.'
-      : 'Air quality is acceptable for most people. Enjoy your day.';
-  }
-  if (cat.label === 'Unhealthy for Sensitive Groups') {
-    return hasSensitive
-      ? 'Sensitive groups should avoid prolonged outdoor exertion. Keep windows closed.'
-      : 'Consider reducing prolonged outdoor exertion. Sensitive groups should stay indoors.';
-  }
-  if (cat.label === 'Unhealthy') {
-    return 'Everyone should reduce outdoor exertion. Use an N95 mask if going outside. Keep windows closed.';
-  }
-  if (cat.label === 'Very Unhealthy') {
-    return 'Avoid outdoor activity. Run air purifiers indoors. Use a well-fitted N95 mask if you must go outside.';
-  }
-  return 'Emergency conditions. Stay indoors with air purifier running. Seal windows. Only go outside with N95 if absolutely necessary.';
+
+  if (best == null) return null;
+  return {
+    startIndex: best.index,
+    startHour: best.index % HOURS_PER_DAY,
+    dayOffset: Math.floor(best.index / HOURS_PER_DAY),
+    avgAqi: Math.round(best.mean),
+  };
 }
 
 /**
- * Finds the cleanest 2-hour daytime window (06:00–20:00 local time) from hourly AQI data.
- * @param hourlyAqi - Array of hourly AQI values (index 0 = midnight)
- * @returns Object with start hour and average AQI, or null if no valid data
+ * Finds the cleanest two-hour daytime window (starting 06:00–18:00).
+ * @param hourly - Hourly values (index 0 = midnight of day one)
+ * @param options - Optional search range; defaults to the first 24 hours
+ * @returns The window, or `null` when no complete window has data
  */
-export function findBestWindow(hourlyAqi: (number | null)[]): { startHour: number; avgAqi: number } | null {
-  let bestStart = -1;
-  let bestAvg = Infinity;
-
-  for (let h = 6; h <= 18; h++) {
-    const v1 = hourlyAqi[h];
-    const v2 = hourlyAqi[h + 1];
-    if (v1 == null || v2 == null) continue;
-    const avg = (v1 + v2) / 2;
-    if (avg < bestAvg) {
-      bestAvg = avg;
-      bestStart = h;
-    }
-  }
-
-  if (bestStart === -1) return null;
-  return { startHour: bestStart, avgAqi: Math.round(bestAvg) };
+export function findBestWindow(
+  hourly: ReadonlyArray<number | null>,
+  options: WindowSearchOptions = {},
+): AqiWindow | null {
+  return findWindow(hourly, 'cleanest', options);
 }
 
 /**
- * Finds the worst 2-hour daytime window (06:00–20:00 local time) from hourly AQI data.
+ * Finds the most polluted two-hour daytime window (starting 06:00–18:00).
+ * @see findBestWindow for parameters
  */
-export function findWorstWindow(hourlyAqi: (number | null)[]): { startHour: number; avgAqi: number } | null {
-  let worstStart = -1;
-  let worstAvg = -Infinity;
-
-  for (let h = 6; h <= 18; h++) {
-    const v1 = hourlyAqi[h];
-    const v2 = hourlyAqi[h + 1];
-    if (v1 == null || v2 == null) continue;
-    const avg = (v1 + v2) / 2;
-    if (avg > worstAvg) {
-      worstAvg = avg;
-      worstStart = h;
-    }
-  }
-
-  if (worstStart === -1) return null;
-  return { startHour: worstStart, avgAqi: Math.round(worstAvg) };
+export function findWorstWindow(
+  hourly: ReadonlyArray<number | null>,
+  options: WindowSearchOptions = {},
+): AqiWindow | null {
+  return findWindow(hourly, 'dirtiest', options);
 }
 
 /**
- * Formats an hour number to a 12-hour time string.
- * @param hour - Hour (0-23)
+ * Locates the hourly-series index for the hour containing `currentTime`.
+ * Open-Meteo returns local ISO strings such as `2026-01-01T13:15` (current)
+ * and `2026-01-01T13:00` (hourly), so matching on the hour prefix is exact.
+ * @returns The index, or 0 when the hour is not in the series
+ */
+export function findCurrentHourIndex(hourlyTimes: readonly string[], currentTime: string): number {
+  const hourPrefix = currentTime.slice(0, 13);
+  const index = hourlyTimes.findIndex(t => t.startsWith(hourPrefix));
+  return Math.max(0, index);
+}
+
+/**
+ * Current AQI, falling back to this hour's forecast value when the "current"
+ * reading is missing, and to 0 when neither exists.
+ */
+export function resolveCurrentAqi(data: AirQualityData): number {
+  if (data.current.us_aqi != null) return data.current.us_aqi;
+  const index = findCurrentHourIndex(data.hourly.time, data.current.time);
+  return data.hourly.us_aqi[index] ?? 0;
+}
+
+/**
+ * Formats an hour (any non-negative integer; wraps every 24h) as "6 AM".
  */
 export function formatHour(hour: number): string {
-  if (hour === 0 || hour === 24) return '12 AM';
-  if (hour === 12) return '12 PM';
-  if (hour < 12) return `${hour} AM`;
-  return `${hour - 12} PM`;
+  const hourOfDay = hour % HOURS_PER_DAY;
+  const suffix = hourOfDay < 12 ? 'AM' : 'PM';
+  const displayHour = hourOfDay % 12 === 0 ? 12 : hourOfDay % 12;
+  return `${displayHour} ${suffix}`;
 }
 
 /**
- * Determines the dominant pollutant from sub-index values.
+ * Returns "Today" or "Tomorrow" for a day offset.
  */
-export function getDominantPollutant(subIndices: Record<string, number | null | undefined>): string {
-  let maxKey = 'us_aqi_pm2_5';
-  let maxVal = -1;
-  const labels: Record<string, string> = {
-    us_aqi_pm2_5: 'PM2.5',
-    us_aqi_pm10: 'PM10',
-    us_aqi_o3: 'Ozone (O₃)',
-    us_aqi_no2: 'NO₂',
-    us_aqi_so2: 'SO₂',
-    us_aqi_co: 'CO',
-  };
-  for (const [key, val] of Object.entries(subIndices)) {
-    if (val != null && val > maxVal && key in labels) {
-      maxVal = val;
-      maxKey = key;
+export function formatDayLabel(dayOffset: number): string {
+  return dayOffset === 0 ? 'Today' : 'Tomorrow';
+}
+
+/**
+ * Human-readable label for a window, e.g. "Tomorrow, 7 AM – 9 AM".
+ */
+export function formatWindowLabel(window: AqiWindow): string {
+  const end = window.startHour + DAYTIME_WINDOW.lengthHours;
+  return `${formatDayLabel(window.dayOffset)}, ${formatHour(window.startHour)} – ${formatHour(end)}`;
+}
+
+/**
+ * Determines the dominant pollutant from Open-Meteo sub-index values.
+ * Unknown keys are ignored; falls back to PM2.5 when nothing is available.
+ */
+export function getDominantPollutant(
+  subIndices: Partial<Record<PollutantKey, number | null | undefined>>,
+): string {
+  let dominant: PollutantKey = 'us_aqi_pm2_5';
+  let highest = -1;
+  for (const key of Object.keys(POLLUTANT_LABELS) as PollutantKey[]) {
+    const value = subIndices[key];
+    if (value != null && value > highest) {
+      highest = value;
+      dominant = key;
     }
   }
-  return labels[maxKey] ?? 'PM2.5';
+  return POLLUTANT_LABELS[dominant];
 }

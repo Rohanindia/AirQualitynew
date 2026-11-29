@@ -1,37 +1,25 @@
-import { type NextRequest, NextResponse } from 'next/server';
-import { geocodeQuerySchema } from '@/lib/schemas';
+import { NextResponse, type NextRequest } from 'next/server';
+import { CDN_CACHE_HEADERS, enforceRateLimit, jsonError } from '@/lib/http';
 import { searchLocations } from '@/lib/openmeteo';
-import { checkRateLimit } from '@/lib/rateLimit';
+import { geocodeQuerySchema } from '@/lib/schemas';
 
 export const runtime = 'nodejs';
 
+/**
+ * GET /api/geocode?q=..
+ * Returns up to eight matching places for a search query.
+ */
 export async function GET(request: NextRequest) {
-  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-  const { allowed, retryAfterMs } = checkRateLimit(ip, 'general');
+  const limited = enforceRateLimit(request, 'general');
+  if (limited) return limited;
 
-  if (!allowed) {
-    return NextResponse.json(
-      { error: 'Too many requests. Please wait before trying again.' },
-      {
-        status: 429,
-        headers: { 'Retry-After': Math.ceil(retryAfterMs / 1000).toString() },
-      },
-    );
-  }
-
-  const { searchParams } = request.nextUrl;
-  const parsed = geocodeQuerySchema.safeParse({ q: searchParams.get('q') });
-
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid query parameter.' }, { status: 400 });
-  }
+  const parsed = geocodeQuerySchema.safeParse({ q: request.nextUrl.searchParams.get('q') });
+  if (!parsed.success) return jsonError('Invalid query parameter.', 400);
 
   try {
     const results = await searchLocations(parsed.data.q);
-    return NextResponse.json(results, {
-      headers: { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=1200' },
-    });
+    return NextResponse.json(results, { headers: CDN_CACHE_HEADERS });
   } catch {
-    return NextResponse.json({ error: 'Geocoding service unavailable.' }, { status: 502 });
+    return jsonError('Geocoding service unavailable.', 502);
   }
 }

@@ -1,25 +1,43 @@
 'use client';
 
-export default function Error({
-  error,
-  reset,
-}: {
+import { useEffect } from 'react';
+
+interface RouteErrorProps {
   error: Error & { digest?: string };
   reset: () => void;
-}) {
+}
+
+/**
+ * Route-level error boundary. Shows a generic message (internal error text
+ * is never displayed) and logs the error digest for debugging.
+ */
+export default function RouteError({ error, reset }: RouteErrorProps) {
+  useEffect(() => {
+    console.error('[ui] Unhandled error', error.digest ?? error.name);
+  }, [error]);
+
   return (
-    <div className="flex min-h-[50vh] flex-col items-center justify-center gap-4 text-center" role="alert">
+    <div
+      role="alert"
+      className="flex min-h-[50vh] flex-col items-center justify-center gap-4 text-center"
+    >
       <svg width="64" height="64" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <circle cx="12" cy="12" r="10" stroke="var(--color-danger)" strokeWidth="2" />
-        <path d="M12 8v4m0 4h.01" stroke="var(--color-danger)" strokeWidth="2" strokeLinecap="round" />
+        <path
+          d="M12 8v4m0 4h.01"
+          stroke="var(--color-danger)"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
       </svg>
-      <h2 className="text-2xl font-bold">Something went wrong</h2>
+      <h1 className="text-2xl font-bold">Something went wrong</h1>
       <p className="max-w-md text-[var(--color-muted)]">
-        {error.message || 'An unexpected error occurred. Please try again.'}
+        An unexpected error occurred. Please try again.
       </p>
       <button
+        type="button"
         onClick={reset}
-        className="rounded-lg bg-[var(--color-primary)] px-6 py-3 font-medium text-[var(--color-primary-foreground)] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2"
+        className="rounded-lg bg-[var(--color-primary)] px-6 py-3 font-medium text-[var(--color-primary-foreground)] hover:bg-[var(--color-primary-hover)]"
       >
         Try again
       </button>

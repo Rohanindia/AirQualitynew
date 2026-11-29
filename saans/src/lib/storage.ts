@@ -1,59 +1,82 @@
-import type { Profile } from './schemas';
+import { z } from 'zod';
+import { profileSchema, type Profile } from './schemas';
 
-const PROFILE_KEY = 'saans_profile';
-const CHECKED_ACTIONS_KEY = 'saans_checked_actions';
+/**
+ * Browser persistence for the household profile and completed actions.
+ * Everything stays in `localStorage` on the user's device. Reads are
+ * schema-validated so corrupted or tampered data can never crash the UI.
+ */
 
-/** Saves the user's lifestyle profile to localStorage. */
-export function saveProfile(profile: Partial<Profile>): void {
-  if (typeof window === 'undefined') return;
+export const STORAGE_KEYS = {
+  profile: 'saans_profile',
+  checkedActions: 'saans_checked_actions',
+} as const;
+
+/** Upper bound on remembered action IDs (the library has ~40). */
+const MAX_CHECKED_ACTIONS = 500;
+
+const checkedActionsSchema = z.array(z.string().max(80)).max(MAX_CHECKED_ACTIONS);
+
+/** Returns `localStorage`, or null when unavailable (SSR, privacy mode, blocked). */
+function getStorage(): Storage | null {
   try {
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
-  } catch {
-    // localStorage full or unavailable
-  }
-}
-
-/** Loads the user's saved lifestyle profile from localStorage. */
-export function loadProfile(): Partial<Profile> | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(PROFILE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as Partial<Profile>;
+    return globalThis.localStorage ?? null;
   } catch {
     return null;
   }
 }
 
-/** Saves checked action IDs to localStorage. */
-export function saveCheckedActions(ids: string[]): void {
-  if (typeof window === 'undefined') return;
+function readJson<T>(key: string, schema: z.ZodType<T>): T | null {
+  const storage = getStorage();
+  if (!storage) return null;
   try {
-    localStorage.setItem(CHECKED_ACTIONS_KEY, JSON.stringify(ids));
+    const raw = storage.getItem(key);
+    if (raw == null) return null;
+    const parsed = schema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
   } catch {
-    // fail silently
+    return null;
   }
 }
 
-/** Loads checked action IDs from localStorage. */
+function writeJson(key: string, value: unknown): void {
+  try {
+    getStorage()?.setItem(key, JSON.stringify(value));
+  } catch {
+    // Quota exceeded or storage disabled: persistence is best-effort.
+  }
+}
+
+/** Saves the household profile. */
+export function saveProfile(profile: Profile): void {
+  writeJson(STORAGE_KEYS.profile, profile);
+}
+
+/**
+ * Loads the saved household profile, or null if absent or invalid. Fields
+ * missing from older saved versions are filled with schema defaults.
+ */
+export function loadProfile(): Profile | null {
+  return readJson(STORAGE_KEYS.profile, profileSchema);
+}
+
+/** Saves the IDs of actions the user has marked as done. */
+export function saveCheckedActions(ids: readonly string[]): void {
+  writeJson(STORAGE_KEYS.checkedActions, ids);
+}
+
+/** Loads the IDs of completed actions (empty when absent or invalid). */
 export function loadCheckedActions(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(CHECKED_ACTIONS_KEY);
-    if (!raw) return [];
-    return JSON.parse(raw) as string[];
-  } catch {
-    return [];
-  }
+  return readJson(STORAGE_KEYS.checkedActions, checkedActionsSchema) ?? [];
 }
 
-/** Clears all Saans data from localStorage. */
+/** Removes all Saans data from this device. */
 export function clearAllData(): void {
-  if (typeof window === 'undefined') return;
+  const storage = getStorage();
   try {
-    localStorage.removeItem(PROFILE_KEY);
-    localStorage.removeItem(CHECKED_ACTIONS_KEY);
+    storage?.removeItem(STORAGE_KEYS.profile);
+    storage?.removeItem(STORAGE_KEYS.checkedActions);
   } catch {
-    // fail silently
+    // Storage disabled: nothing to clear.
   }
 }

@@ -1,15 +1,24 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
+/*
+ * Design tokens. Every text/background pair meets WCAG 2.2 AA (≥ 4.5:1 for
+ * text, ≥ 3:1 for control borders and focus indicators) in both themes.
+ */
 :root {
   --color-background: #f8fafc;
   --color-foreground: #0f172a;
-  --color-muted: #64748b;
+  --color-muted: #475569;
   --color-border: #e2e8f0;
+  --color-border-strong: #7b8798;
   --color-card: #ffffff;
   --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
   --color-primary-foreground: #ffffff;
-  --color-danger: #dc2626;
-  --color-success: #16a34a;
+  --color-link: #1d4ed8;
+  --color-focus: #1d4ed8;
+  --color-chart-line: #1d4ed8;
+  --color-danger: #b91c1c;
+  --color-success-text: #15803d;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -18,11 +27,16 @@
     --color-foreground: #f1f5f9;
     --color-muted: #94a3b8;
     --color-border: #1e293b;
+    --color-border-strong: #64748b;
     --color-card: #111827;
-    --color-primary: #3b82f6;
+    --color-primary: #2563eb;
+    --color-primary-hover: #1d4ed8;
     --color-primary-foreground: #ffffff;
+    --color-link: #93c5fd;
+    --color-focus: #93c5fd;
+    --color-chart-line: #93c5fd;
     --color-danger: #f87171;
-    --color-success: #4ade80;
+    --color-success-text: #4ade80;
   }
 }
 
@@ -38,19 +52,24 @@
     line-height: 1.6;
   }
 
-  /* Focus ring */
-  *:focus-visible {
-    outline: 3px solid var(--color-primary);
+  /* Visible, high-contrast keyboard focus for every interactive element. */
+  :focus-visible {
+    outline: 3px solid var(--color-focus);
     outline-offset: 2px;
     border-radius: 4px;
   }
 
-  /* Minimum touch targets */
-  button, a, input, select, textarea, [role="option"], [role="checkbox"] {
-    min-height: 44px;
+  /* Programmatic focus targets (headings, <main>) need no ring. */
+  [tabindex='-1']:focus:not(:focus-visible) {
+    outline: none;
   }
 
-  input, select, textarea {
+  /* WCAG 2.5.8 target size (44×44 px comfortable minimum). */
+  button,
+  input:not([type='checkbox']),
+  select,
+  summary,
+  [role='option'] {
     min-height: 44px;
   }
 }
@@ -59,6 +78,7 @@
   html {
     scroll-behavior: auto;
   }
+
   *,
   *::before,
   *::after {
@@ -69,7 +89,6 @@
   }
 }
 
-/* Skip link */
 .skip-link {
   position: absolute;
   left: -9999px;

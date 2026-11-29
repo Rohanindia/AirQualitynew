@@ -1,221 +1,124 @@
 'use client';
 
-import { useState, useCallback, lazy, Suspense } from 'react';
-import LocationSearch from '@/components/LocationSearch';
-import AqiCard from '@/components/AqiCard';
-import HourlyChart from '@/components/HourlyChart';
-import ProfileForm from '@/components/ProfileForm';
-import type { AirQualityData, Plan, PlanResponse, Profile } from '@/lib/schemas';
+import { lazy, Suspense, useCallback, useState } from 'react';
+import AqiCard from '@/components/dashboard/AqiCard';
+import HourlyChart from '@/components/dashboard/HourlyChart';
+import { Hero } from '@/components/layout/Hero';
+import LocationSearch from '@/components/location/LocationSearch';
+import type { SelectedLocation } from '@/components/location/types';
+import { PLAN_HEADING_ID } from '@/components/plan/ids';
+import ProfileForm from '@/components/profile/ProfileForm';
+import { StepCard } from '@/components/ui/Card';
+import { ErrorAlert } from '@/components/ui/ErrorAlert';
+import { LoadingStatus } from '@/components/ui/Spinner';
+import { useLatestRequest } from '@/hooks/useLatestRequest';
+import { fetchAirQualityData, requestPlan } from '@/lib/apiClient';
+import { findCurrentHourIndex, getAqiCategory, resolveCurrentAqi } from '@/lib/aqi';
+import type { Profile } from '@/lib/schemas';
 
-const PlanView = lazy(() => import('@/components/PlanView'));
-const ImpactSimulator = lazy(() => import('@/components/ImpactSimulator'));
-const CommuteCalculator = lazy(() => import('@/components/CommuteCalculator'));
+// Below-the-fold views load on demand to keep the initial bundle small.
+const PlanView = lazy(() => import('@/components/plan/PlanView'));
+const ImpactSimulator = lazy(() => import('@/components/impact/ImpactSimulator'));
+const CommuteCalculator = lazy(() => import('@/components/impact/CommuteCalculator'));
 
-interface SelectedLocation {
-  name: string;
-  lat: number;
-  lon: number;
-}
-
-interface PlanState {
-  source: 'ai' | 'rules';
-  plan: Plan;
-  note?: string;
-}
-
-function LoadingSpinner({ label }: { label: string }) {
-  return (
-    <div className="flex items-center justify-center gap-2 py-8 text-[var(--color-muted)]" aria-live="polite" role="status">
-      <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-      </svg>
-      <span>{label}</span>
-    </div>
-  );
-}
-
+/**
+ * Main flow: 1) choose a location → live AQI dashboard, 2) describe the
+ * household → personalised plan plus exposure and commute impact tools.
+ */
 export default function HomePage() {
   const [location, setLocation] = useState<SelectedLocation | null>(null);
-  const [aqiData, setAqiData] = useState<AirQualityData | null>(null);
-  const [planState, setPlanState] = useState<PlanState | null>(null);
-  const [currentProfile, setCurrentProfile] = useState<Profile | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const air = useLatestRequest(fetchAirQualityData, 'Failed to load air quality data.');
+  const plan = useLatestRequest(requestPlan, 'Could not generate plan. Please try again.');
+  const { run: loadAir } = air;
+  const { run: loadPlan, reset: resetPlan } = plan;
 
-  const [aqiLoading, setAqiLoading] = useState(false);
-  const [planLoading, setPlanLoading] = useState(false);
-  const [aqiError, setAqiError] = useState('');
-  const [planError, setPlanError] = useState('');
+  const handleLocationSelect = useCallback(
+    (selected: SelectedLocation) => {
+      setLocation(selected);
+      resetPlan();
+      void loadAir(selected);
+    },
+    [loadAir, resetPlan],
+  );
 
-  const handleLocationSelect = useCallback(async (loc: SelectedLocation) => {
-    setLocation(loc);
-    setAqiData(null);
-    setPlanState(null);
-    setAqiError('');
-
-    setAqiLoading(true);
-    try {
-      const res = await fetch(`/api/air?lat=${loc.lat}&lon=${loc.lon}`);
-      if (!res.ok) {
-        const err = (await res.json()) as { error: string };
-        throw new Error(err.error || 'Failed to load air quality data.');
-      }
-      const data = (await res.json()) as AirQualityData;
-      setAqiData(data);
-    } catch (err) {
-      setAqiError(err instanceof Error ? err.message : 'Failed to load air quality data.');
-    } finally {
-      setAqiLoading(false);
-    }
-  }, []);
-
-  const handleGeneratePlan = useCallback(async (profile: Profile) => {
-    if (!location) return;
-    setCurrentProfile(profile);
-    setPlanError('');
-    setPlanLoading(true);
-
-    try {
-      const res = await fetch('/api/plan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          lat: location.lat,
-          lon: location.lon,
-          locationName: location.name,
-          profile,
-        }),
+  const handleGeneratePlan = useCallback(
+    (place: SelectedLocation, nextProfile: Profile) => {
+      setProfile(nextProfile);
+      void loadPlan({
+        lat: place.lat,
+        lon: place.lon,
+        locationName: place.name,
+        profile: nextProfile,
       });
-      if (!res.ok) {
-        const err = (await res.json()) as { error: string };
-        throw new Error(err.error || 'Failed to generate plan.');
-      }
-      const data = (await res.json()) as PlanResponse;
-      setAqiData(data.aqi);
-      setPlanState({ source: data.source, plan: data.plan, note: data.note });
-    } catch (err) {
-      setPlanError(err instanceof Error ? err.message : 'Could not generate plan. Please try again.');
-    } finally {
-      setPlanLoading(false);
-    }
-  }, [location]);
+    },
+    [loadPlan],
+  );
+
+  // The plan response carries a fresher server-side AQI reading.
+  const aqiData = plan.data?.aqi ?? air.data;
+  const currentAqi = aqiData ? resolveCurrentAqi(aqiData) : null;
 
   return (
     <div className="space-y-8">
-      {/* Intro */}
-      <div className="relative overflow-hidden rounded-3xl border border-[var(--color-border)] bg-gradient-to-b from-blue-500/10 via-[var(--color-card)] to-[var(--color-card)] px-6 py-8 text-center shadow-sm">
-        <div className="mx-auto max-w-2xl space-y-3">
-          <span className="inline-flex items-center rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400">
-            Real-Time AQI &amp; Personalized Guidance
-          </span>
-          <h2 className="text-3xl sm:text-4xl font-bold tracking-tight">
-            Breathe smarter this winter
-          </h2>
-          <p className="text-sm sm:text-base text-[var(--color-muted)] max-w-xl mx-auto">
-            Get a personalized air quality action plan for your family — low-emission routines,
-            indoor air hacks, and sustainable alternatives based on real-time data.
-          </p>
-        </div>
-      </div>
+      <Hero />
 
-      {/* Step 1: Location */}
-      <section
-        aria-labelledby="step1-heading"
-        className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-6 shadow-sm"
-      >
-        <h2 id="step1-heading" className="flex items-center gap-2.5 text-lg font-semibold mb-4">
-          <span
-            aria-hidden="true"
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs font-bold text-white"
-          >
-            1
-          </span>
-          Choose your location
-        </h2>
+      <StepCard step={1} title="Choose your location">
         <LocationSearch onSelect={handleLocationSelect} />
-      </section>
+      </StepCard>
 
-      {/* AQI Loading */}
-      {aqiLoading && <LoadingSpinner label="Loading air quality data…" />}
+      <p role="status" className="sr-only">
+        {location && currentAqi != null
+          ? `Air quality for ${location.name}: AQI ${currentAqi}, ${getAqiCategory(currentAqi).label}.`
+          : ''}
+      </p>
 
-      {/* AQI Error */}
-      {aqiError && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200" role="alert">
-          {aqiError}
-        </div>
-      )}
+      {air.isLoading && <LoadingStatus label="Loading air quality data…" />}
+      {air.error && <ErrorAlert message={air.error} />}
 
-      {/* AQI Dashboard */}
       {aqiData && location && (
         <>
           <AqiCard data={aqiData} locationName={location.name} />
           <HourlyChart
             hourlyAqi={aqiData.hourly.us_aqi}
-            hourlyTimes={aqiData.hourly.time}
+            currentIndex={findCurrentHourIndex(aqiData.hourly.time, aqiData.current.time)}
           />
+          <StepCard
+            step={2}
+            title="Tell us about your household"
+            description="All fields are optional. Your answers are saved on this device and only sent to generate your plan."
+          >
+            <ProfileForm
+              onSubmit={nextProfile => handleGeneratePlan(location, nextProfile)}
+              isLoading={plan.isLoading}
+            />
+          </StepCard>
         </>
       )}
 
-      {/* Step 2: Profile */}
-      {aqiData && (
-        <section
-          aria-labelledby="step2-heading"
-          className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-6 shadow-sm"
-        >
-          <h2 id="step2-heading" className="flex items-center gap-2.5 text-lg font-semibold mb-1.5">
-            <span
-              aria-hidden="true"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs font-bold text-white"
-            >
-              2
-            </span>
-            Tell us about your household
-          </h2>
-          <p className="text-sm text-[var(--color-muted)] mb-5">
-            All fields are optional. Data is saved locally on your device — never sent anywhere.
-          </p>
-          <ProfileForm onSubmit={handleGeneratePlan} isLoading={planLoading} />
-        </section>
-      )}
+      {plan.isLoading && <LoadingStatus label="Generating your personalized plan…" />}
+      {plan.error && <ErrorAlert message={plan.error} />}
 
-      {/* Plan Loading */}
-      {planLoading && <LoadingSpinner label="Generating your personalized plan…" />}
-
-      {/* Plan Error */}
-      {planError && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200" role="alert">
-          {planError}
-        </div>
-      )}
-
-      {/* Plan */}
-      {planState && aqiData && location && (
-        <section
-          aria-labelledby="step3-heading"
-          className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-6"
-        >
-          <h2 id="step3-heading" className="sr-only">Your plan</h2>
-          <Suspense fallback={<LoadingSpinner label="Loading plan…" />}>
+      {plan.data && profile && location && currentAqi != null && (
+        <Suspense fallback={<LoadingStatus label="Loading plan…" />}>
+          <section
+            aria-labelledby={PLAN_HEADING_ID}
+            className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-6"
+          >
             <PlanView
-              plan={planState.plan}
-              aqi={aqiData}
-              source={planState.source}
+              plan={plan.data.plan}
+              aqi={currentAqi}
+              source={plan.data.source}
               locationName={location.name}
-              note={planState.note}
+              language={profile.language}
+              note={plan.data.note}
             />
-          </Suspense>
-        </section>
-      )}
-
-      {/* Impact tools */}
-      {aqiData && planState && currentProfile && (
-        <div className="space-y-6">
-          <Suspense fallback={null}>
-            <ImpactSimulator hourlyPm25={aqiData.hourly.pm2_5} />
-          </Suspense>
-          <Suspense fallback={null}>
-            <CommuteCalculator profile={currentProfile} />
-          </Suspense>
-        </div>
+          </section>
+          <div className="space-y-6">
+            <ImpactSimulator hourlyPm25={plan.data.aqi.hourly.pm2_5} />
+            <CommuteCalculator profile={profile} />
+          </div>
+        </Suspense>
       )}
     </div>
   );

@@ -1,120 +1,166 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { generateRuleBasedPlan } from '@/lib/rules';
-import type { AirQualityData, Profile } from '@/lib/schemas';
+import { describe, expect, it } from 'vitest';
+import { ACTION_LIBRARY } from '@/lib/actionLibrary';
+import { generateRuleBasedPlan, getRiskLevel, selectActions } from '@/lib/rules';
+import { actionSchema, planSchema, type Action, type Plan, type Profile } from '@/lib/schemas';
+import { baseProfile, makeAqiData } from '../helpers/fixtures';
 
-function makeAqi(aqi: number): AirQualityData {
-  return {
-    current: {
-      us_aqi: aqi,
-      pm2_5: 80,
-      pm10: 120,
-      time: '2024-01-01T12:00',
-    },
-    hourly: {
-      time: new Array(48).fill('2024-01-01T00:00'),
-      us_aqi: new Array(48).fill(aqi),
-      pm2_5: new Array(48).fill(80),
-      pm10: new Array(48).fill(120),
-    },
-    timezone: 'Asia/Kolkata',
-  };
+const plan = (aqi: number, profile: Partial<Profile> = {}) =>
+  generateRuleBasedPlan(makeAqiData(aqi), { ...baseProfile, ...profile }, 'Delhi');
+
+const ids = (actions: readonly Action[]) => actions.map(a => a.id);
+
+function allActions(p: Plan): Action[] {
+  return [
+    ...Object.values(p.dailyRoutine).flat(),
+    ...p.indoorHacks,
+    ...p.sustainableAlternatives,
+    ...p.communityActions,
+  ];
 }
 
-const baseProfile: Profile = {
-  mode: 'family',
-  childrenUnder12: 0,
-  seniors60Plus: 0,
-  hasSensitiveMember: false,
-  commuteMode: 'car',
-  commuteKm: 10,
-  commuteDaysPerWeek: 5,
-  homeType: 'apartment',
-  cookingFuel: 'lpg-png',
-  winterHeating: 'none',
-  hasAirPurifier: false,
-  budget: 'free',
-  language: 'en',
-};
-
-describe('generateRuleBasedPlan — basic structure', () => {
-  it('returns a valid plan with required fields', () => {
-    const plan = generateRuleBasedPlan(makeAqi(150), baseProfile, 'Delhi');
-    expect(plan.headline).toBeTruthy();
-    expect(plan.summary).toBeTruthy();
-    expect(['low', 'moderate', 'high', 'very-high', 'severe']).toContain(plan.riskLevel);
-    expect(plan.dailyRoutine).toBeDefined();
-    expect(Array.isArray(plan.indoorHacks)).toBe(true);
-    expect(Array.isArray(plan.sustainableAlternatives)).toBe(true);
-    expect(Array.isArray(plan.communityActions)).toBe(true);
+describe('action library', () => {
+  it('has unique IDs and valid actions', () => {
+    expect(new Set(ids(ACTION_LIBRARY)).size).toBe(ACTION_LIBRARY.length);
+    expect(ACTION_LIBRARY.every(action => actionSchema.safeParse(action).success)).toBe(true);
   });
 });
 
-describe('generateRuleBasedPlan — sensitive member → stricter advice', () => {
-  it('gives higher risk level for sensitive household at same AQI', () => {
-    const normal = generateRuleBasedPlan(makeAqi(100), baseProfile, 'Delhi');
-    const sensitive = generateRuleBasedPlan(makeAqi(100), { ...baseProfile, hasSensitiveMember: true }, 'Delhi');
-    const riskOrder = ['low', 'moderate', 'high', 'very-high', 'severe'];
-    expect(riskOrder.indexOf(sensitive.riskLevel)).toBeGreaterThanOrEqual(riskOrder.indexOf(normal.riskLevel));
+describe('generateRuleBasedPlan', () => {
+  it('returns a schema-valid plan', () => {
+    const result = plan(180);
+    expect(planSchema.safeParse(result).success).toBe(true);
+    expect(result.headline).toBe('Protect your household today in Delhi');
   });
 
-  it('includes children-specific action when children present', () => {
-    const plan = generateRuleBasedPlan(makeAqi(160), { ...baseProfile, childrenUnder12: 2 }, 'Delhi');
-    const allActions = [...plan.dailyRoutine.morning, ...plan.dailyRoutine.evening];
-    const hasKidAction = allActions.some(a => a.id === 'morning-kids-indoor' || a.id === 'evening-limit-outdoor');
-    expect(hasKidAction).toBe(true);
-  });
-});
-
-describe('generateRuleBasedPlan — free budget → no medium-cost actions', () => {
-  it('filters out medium-cost actions for free budget', () => {
-    const plan = generateRuleBasedPlan(makeAqi(200), { ...baseProfile, budget: 'free' }, 'Delhi');
-    const allActions = [
-      ...plan.dailyRoutine.morning,
-      ...plan.dailyRoutine.daytime,
-      ...plan.dailyRoutine.night,
-      ...plan.indoorHacks,
-    ];
-    const hasMediumCost = allActions.some(a => a.cost === 'medium');
-    expect(hasMediumCost).toBe(false);
-  });
-});
-
-describe('generateRuleBasedPlan — community mode → community actions', () => {
-  it('includes community actions in community mode', () => {
-    const plan = generateRuleBasedPlan(makeAqi(180), { ...baseProfile, mode: 'community' }, 'Delhi');
-    expect(plan.communityActions.length).toBeGreaterThan(0);
+  it('uses the forecast when the current AQI is missing', () => {
+    const data = makeAqiData(null);
+    data.hourly.us_aqi.fill(250);
+    const result = generateRuleBasedPlan(data, baseProfile, 'Delhi');
+    expect(result.summary).toContain('Current AQI is 250');
   });
 
-  it('excludes community actions in family mode', () => {
-    const plan = generateRuleBasedPlan(makeAqi(180), baseProfile, 'Delhi');
-    expect(plan.communityActions).toHaveLength(0);
-  });
-});
-
-describe('generateRuleBasedPlan — AQI-based risk levels', () => {
-  it('assigns low risk for AQI 30', () => {
-    expect(generateRuleBasedPlan(makeAqi(30), baseProfile, 'Delhi').riskLevel).toBe('low');
+  it('omits PM2.5 from the summary when unavailable', () => {
+    const data = makeAqiData(180, { pm2_5: null });
+    expect(generateRuleBasedPlan(data, baseProfile, 'Delhi').summary).not.toContain('PM2.5');
   });
 
-  it('assigns moderate or higher for AQI 120 (Unhealthy for Sensitive Groups)', () => {
-    const plan = generateRuleBasedPlan(makeAqi(120), baseProfile, 'Delhi');
-    expect(['moderate', 'high', 'very-high', 'severe']).toContain(plan.riskLevel);
+  it('names vulnerable groups at high risk', () => {
+    const result = plan(180, { childrenUnder12: 1, seniors60Plus: 1, hasSensitiveMember: true });
+    expect(result.summary).toContain('children, seniors, sensitive members');
   });
 
-  it('assigns severe for AQI 400 with sensitive member', () => {
-    const plan = generateRuleBasedPlan(makeAqi(400), { ...baseProfile, hasSensitiveMember: true }, 'Delhi');
-    expect(plan.riskLevel).toBe('severe');
+  it('gives a generic high-risk summary for other households', () => {
+    expect(plan(180).summary).toContain('Minimize outdoor exposure');
+    expect(plan(180).summary).not.toContain('Extra care');
+  });
+
+  it('gives low and moderate summaries', () => {
+    expect(plan(30).summary).toContain('favorable');
+    expect(plan(120).summary).toContain('basic precautions');
+  });
+
+  it('sorts indoor hacks from free to medium cost', () => {
+    const costs = plan(200, { budget: 'flexible' }).indoorHacks.map(a => a.cost);
+    expect(costs).toEqual(
+      [...costs].sort(
+        (a, b) => ['free', 'low', 'medium'].indexOf(a) - ['free', 'low', 'medium'].indexOf(b),
+      ),
+    );
+    expect(costs).toContain('medium');
   });
 });
 
-describe('generateRuleBasedPlan — indoor hacks sorted by cost', () => {
-  it('free hacks come before low, low before medium', () => {
-    const plan = generateRuleBasedPlan(makeAqi(200), { ...baseProfile, budget: 'flexible' }, 'Delhi');
-    const costOrder: Record<string, number> = { free: 0, low: 1, medium: 2 };
-    for (let i = 0; i < plan.indoorHacks.length - 1; i++) {
-      const a = plan.indoorHacks[i];
-      const b = plan.indoorHacks[i + 1];
-      expect(costOrder[a.cost]).toBeLessThanOrEqual(costOrder[b.cost]);
-    }
+describe('getRiskLevel', () => {
+  it.each([
+    [30, false, 'low'],
+    [80, false, 'low'],
+    [80, true, 'moderate'],
+    [120, false, 'moderate'],
+    [120, true, 'high'],
+    [180, false, 'high'],
+    [180, true, 'very-high'],
+    [250, false, 'very-high'],
+    [250, true, 'severe'],
+    [400, false, 'severe'],
+  ])('AQI %s (vulnerable: %s) → %s', (aqi, vulnerable, expected) => {
+    expect(getRiskLevel(aqi, { ...baseProfile, hasSensitiveMember: vulnerable })).toBe(expected);
+  });
+
+  it('treats children and seniors as vulnerable', () => {
+    expect(getRiskLevel(120, { ...baseProfile, childrenUnder12: 1 })).toBe('high');
+    expect(getRiskLevel(120, { ...baseProfile, seniors60Plus: 1 })).toBe('high');
+  });
+});
+
+describe('selectActions — household fit', () => {
+  const select = (aqi: number, profile: Partial<Profile>) =>
+    ids(selectActions(ACTION_LIBRARY, aqi, { ...baseProfile, ...profile }));
+
+  it('shows community actions only in community mode', () => {
+    expect(plan(180, { mode: 'community' }).communityActions.length).toBeGreaterThan(0);
+    expect(plan(180).communityActions).toHaveLength(0);
+  });
+
+  it('hides medium-cost purchases on a free budget', () => {
+    expect(allActions(plan(200)).some(a => a.cost === 'medium')).toBe(false);
+  });
+
+  it('treats using an owned purifier as free', () => {
+    const owned = selectActions(ACTION_LIBRARY, 200, { ...baseProfile, hasAirPurifier: true });
+    const night = owned.find(a => a.id === 'night-purifier-bedroom');
+    expect(night?.cost).toBe('free');
+    expect(ids(owned)).not.toContain('hack-hepa-purifier');
+  });
+
+  it('includes child-specific actions only with children', () => {
+    expect(select(180, { childrenUnder12: 2 })).toEqual(
+      expect.arrayContaining(['morning-kids-indoor', 'evening-limit-outdoor']),
+    );
+    expect(select(180, {})).not.toContain('morning-kids-indoor');
+    expect(select(180, { seniors60Plus: 1 })).toContain('evening-limit-outdoor');
+  });
+
+  it('drops commute actions for people who work from home', () => {
+    expect(plan(200, { commuteMode: 'work-from-home' }).dailyRoutine.commute).toHaveLength(0);
+  });
+
+  it('suggests public transport only to private-vehicle commuters', () => {
+    expect(select(200, { commuteMode: 'car' })).toContain('alt-public-transport');
+    expect(select(200, { commuteMode: 'two-wheeler' })).toContain('commute-public-transport');
+    expect(select(200, { commuteMode: 'bus' })).not.toContain('alt-public-transport');
+  });
+
+  it('suggests closed windows only in enclosed vehicles', () => {
+    expect(select(200, { commuteMode: 'bus' })).toContain('commute-windows-up');
+    expect(select(200, { commuteMode: 'cycle' })).not.toContain('commute-windows-up');
+  });
+
+  it('suggests cleaner fuels only to combustion users', () => {
+    expect(select(200, { budget: 'flexible', winterHeating: 'wood-coal' })).toContain(
+      'alt-electric-heating',
+    );
+    expect(select(200, { budget: 'flexible' })).not.toContain('alt-electric-heating');
+    expect(select(200, { budget: 'flexible', cookingFuel: 'induction-electric' })).not.toContain(
+      'alt-induction-cooking',
+    );
+  });
+});
+
+describe('selectActions — air quality fit', () => {
+  it('keeps only essentials and long-term actions when air is Good', () => {
+    const good = selectActions(ACTION_LIBRARY, 30, { ...baseProfile, mode: 'community' });
+    const allowed = new Set(['morning-check-aqi', 'daytime-cooking-exhaust', 'hack-shoe-free']);
+    good.forEach(a => {
+      const longTerm =
+        a.category === 'sustainable-alternative' || a.category === 'community-action';
+      expect(longTerm || allowed.has(a.id)).toBe(true);
+    });
+  });
+
+  it('skips masks at Moderate unless someone is vulnerable', () => {
+    expect(ids(selectActions(ACTION_LIBRARY, 80, baseProfile))).not.toContain('morning-n95');
+    expect(
+      ids(selectActions(ACTION_LIBRARY, 80, { ...baseProfile, hasSensitiveMember: true })),
+    ).toContain('morning-n95');
   });
 });

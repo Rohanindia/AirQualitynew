@@ -1,100 +1,120 @@
-import { MICROENVIRONMENT_FACTORS, DEFAULT_TIME_BUDGET } from './constants';
+import {
+  DEFAULT_TIME_BUDGET,
+  EXPOSURE_SCHEDULE,
+  MICROENVIRONMENT_FACTORS,
+  type TimeBudget,
+} from './constants';
+import { clamp, meanOf, roundTo } from './math';
 
-/** Configuration for exposure estimation */
+/** Inputs for the what-if exposure estimate. */
 export interface ExposureConfig {
-  /** Hourly PM2.5 values (index 0 = midnight, length should be >= 24) */
-  hourlyPm25: (number | null)[];
-  /** Whether using N95 mask outdoors/commute */
+  /** Hourly PM2.5 values (index 0 = midnight; ≥ 30 points covers the night). */
+  hourlyPm25: ReadonlyArray<number | null>;
+  /** Wear a well-fitted N95 outdoors and while commuting. */
   useN95: boolean;
-  /** Whether running HEPA purifier indoors */
+  /** Run a HEPA purifier indoors. */
   usePurifier: boolean;
-  /** Whether shifting outdoor time to cleanest window */
+  /** Move outdoor time to the cleanest daytime window. */
   shiftToCleanWindow: boolean;
-  /** Best (cleanest) 2h window start hour (0-23) */
+  /** Series index where the cleanest window starts, if known. */
   bestWindowStart: number | null;
-  /** Time budget overrides (hours) */
-  timeBudget?: Partial<typeof DEFAULT_TIME_BUDGET>;
+  /** Optional overrides for the default daily time budget (hours). */
+  timeBudget?: Partial<TimeBudget>;
 }
 
-/**
- * Calculates the average PM2.5 for a given hour range.
- * Falls back to overall average if specific hours lack data.
- */
-function avgPm25ForHours(hourly: (number | null)[], startHour: number, hours: number): number {
-  const values: number[] = [];
-  for (let i = startHour; i < startHour + hours && i < hourly.length; i++) {
-    if (hourly[i] != null) values.push(hourly[i] as number);
-  }
-  if (values.length === 0) {
-    const all = hourly.filter((v): v is number => v != null);
-    return all.length > 0 ? all.reduce((a, b) => a + b, 0) / all.length : 0;
-  }
-  return values.reduce((a, b) => a + b, 0) / values.length;
-}
-
-/**
- * Estimates daily PM2.5 exposure dose (arbitrary weighted units: µg/m³·hours).
- * Model: dose = Σ (hours × PM2.5(hour) × microenvironment_factor).
- *
- * @param config - Exposure configuration
- * @returns Object with baseline dose, modified dose, and percentage reduction
- *
- * @remarks
- * This is an illustrative educational estimate, not a precise exposure assessment.
- * Actual exposure depends on many factors not modeled here (activity level,
- * breathing rate, mask fit, purifier sizing, room sealing, infiltration rate, etc.).
- */
-export function estimateExposure(config: ExposureConfig): {
+/** Result of {@link estimateExposure}. Doses are in µg/m³·h. */
+export interface ExposureEstimate {
   baselineDose: number;
   modifiedDose: number;
   reductionPercent: number;
-} {
-  const budget = { ...DEFAULT_TIME_BUDGET, ...config.timeBudget };
-  const hourly = config.hourlyPm25;
+}
 
-  // Baseline: typical day without interventions
-  const sleepPm25 = avgPm25ForHours(hourly, 22, 8);
-  const indoorPm25 = avgPm25ForHours(hourly, 8, 10);
-  const commutePm25 = (avgPm25ForHours(hourly, 8, 1) + avgPm25ForHours(hourly, 18, 1)) / 2;
-  const defaultOutdoorPm25 = avgPm25ForHours(hourly, 10, 2);
+/** Mean PM2.5 over `hours` hours starting at `startIndex`, falling back to the whole-series mean. */
+function averagePm25(
+  hourly: ReadonlyArray<number | null>,
+  startIndex: number,
+  hours: number,
+): number {
+  return meanOf(hourly.slice(startIndex, startIndex + hours)) ?? meanOf(hourly) ?? 0;
+}
 
-  const baselineDose =
-    budget.sleepIndoors * sleepPm25 * MICROENVIRONMENT_FACTORS.indoorsNaturalVentilation +
-    budget.otherIndoors * indoorPm25 * MICROENVIRONMENT_FACTORS.indoorsNaturalVentilation +
-    budget.commute * commutePm25 * MICROENVIRONMENT_FACTORS.outdoors +
-    budget.outdoors * defaultOutdoorPm25 * MICROENVIRONMENT_FACTORS.outdoors;
+interface ActivityConcentrations {
+  sleep: number;
+  otherIndoors: number;
+  commute: number;
+  outdoors: number;
+}
 
-  // Modified dose with interventions
-  const indoorFactor = config.usePurifier
-    ? MICROENVIRONMENT_FACTORS.indoorsWithPurifier
-    : MICROENVIRONMENT_FACTORS.indoorsNaturalVentilation;
+function typicalDayConcentrations(hourly: ReadonlyArray<number | null>): ActivityConcentrations {
+  const { sleep, otherIndoors, morningCommuteHour, eveningCommuteHour, outdoors } =
+    EXPOSURE_SCHEDULE;
+  return {
+    sleep: averagePm25(hourly, sleep.startHour, sleep.hours),
+    otherIndoors: averagePm25(hourly, otherIndoors.startHour, otherIndoors.hours),
+    commute:
+      (averagePm25(hourly, morningCommuteHour, 1) + averagePm25(hourly, eveningCommuteHour, 1)) / 2,
+    outdoors: averagePm25(hourly, outdoors.startHour, outdoors.hours),
+  };
+}
 
-  const outdoorFactor = config.useN95
-    ? MICROENVIRONMENT_FACTORS.outdoorsWithN95
-    : MICROENVIRONMENT_FACTORS.outdoors;
+function dailyDose(
+  budget: TimeBudget,
+  pm25: ActivityConcentrations,
+  indoorFactor: number,
+  outdoorFactor: number,
+): number {
+  return (
+    (budget.sleepIndoors * pm25.sleep + budget.otherIndoors * pm25.otherIndoors) * indoorFactor +
+    (budget.commute * pm25.commute + budget.outdoors * pm25.outdoors) * outdoorFactor
+  );
+}
 
-  const commuteFactor = config.useN95
-    ? MICROENVIRONMENT_FACTORS.outdoorsWithN95
-    : MICROENVIRONMENT_FACTORS.outdoors;
+/**
+ * Estimates daily PM2.5 exposure dose: Σ hours × PM2.5 × microenvironment factor.
+ *
+ * @remarks
+ * An illustrative educational estimate, not a precise exposure assessment.
+ * Activity level, breathing rate, mask fit, purifier sizing and room sealing
+ * are not modelled.
+ */
+export function estimateExposure(config: ExposureConfig): ExposureEstimate {
+  const budget: TimeBudget = { ...DEFAULT_TIME_BUDGET, ...config.timeBudget };
+  const typical = typicalDayConcentrations(config.hourlyPm25);
 
-  let modifiedOutdoorPm25 = defaultOutdoorPm25;
-  if (config.shiftToCleanWindow && config.bestWindowStart != null) {
-    modifiedOutdoorPm25 = avgPm25ForHours(hourly, config.bestWindowStart, 2);
-  }
+  const baselineDose = dailyDose(
+    budget,
+    typical,
+    MICROENVIRONMENT_FACTORS.indoorsNaturalVentilation,
+    MICROENVIRONMENT_FACTORS.outdoors,
+  );
 
-  const modifiedDose =
-    budget.sleepIndoors * sleepPm25 * indoorFactor +
-    budget.otherIndoors * indoorPm25 * indoorFactor +
-    budget.commute * commutePm25 * commuteFactor +
-    budget.outdoors * modifiedOutdoorPm25 * outdoorFactor;
+  const shifted =
+    config.shiftToCleanWindow && config.bestWindowStart != null
+      ? {
+          ...typical,
+          outdoors: averagePm25(
+            config.hourlyPm25,
+            config.bestWindowStart,
+            EXPOSURE_SCHEDULE.outdoors.hours,
+          ),
+        }
+      : typical;
 
-  const reductionPercent = baselineDose > 0
-    ? Math.round(((baselineDose - modifiedDose) / baselineDose) * 100)
-    : 0;
+  const modifiedDose = dailyDose(
+    budget,
+    shifted,
+    config.usePurifier
+      ? MICROENVIRONMENT_FACTORS.indoorsWithPurifier
+      : MICROENVIRONMENT_FACTORS.indoorsNaturalVentilation,
+    config.useN95 ? MICROENVIRONMENT_FACTORS.outdoorsWithN95 : MICROENVIRONMENT_FACTORS.outdoors,
+  );
+
+  const reductionPercent =
+    baselineDose > 0 ? Math.round(((baselineDose - modifiedDose) / baselineDose) * 100) : 0;
 
   return {
-    baselineDose: Math.round(baselineDose * 10) / 10,
-    modifiedDose: Math.round(modifiedDose * 10) / 10,
-    reductionPercent: Math.max(0, Math.min(100, reductionPercent)),
+    baselineDose: roundTo(baselineDose, 1),
+    modifiedDose: roundTo(modifiedDose, 1),
+    reductionPercent: clamp(reductionPercent, 0, 100),
   };
 }
