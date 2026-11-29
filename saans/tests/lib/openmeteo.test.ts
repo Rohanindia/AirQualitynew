@@ -34,6 +34,45 @@ describe('Open-Meteo client', () => {
       fetchMock.mockResolvedValue(jsonResponse({ current: {} }));
       await expect(fetchAirQuality(0, 0)).rejects.toThrow('Invalid air quality response structure');
     });
+
+    it('throws UpstreamError with "timed out" when fetch rejects with an AbortError', async () => {
+      const abortError = Object.assign(new Error('The operation was aborted.'), {
+        name: 'AbortError',
+      });
+      fetchMock.mockRejectedValue(abortError);
+      await expect(fetchAirQuality(0, 0)).rejects.toThrow('Air Quality request timed out');
+    });
+
+    it('throws UpstreamError with "network error" when fetch rejects for other reasons', async () => {
+      fetchMock.mockRejectedValue(new Error('connection reset'));
+      await expect(fetchAirQuality(0, 0)).rejects.toThrow('Air Quality network error:');
+    });
+
+    it('throws UpstreamError when the response body is not valid JSON', async () => {
+      fetchMock.mockResolvedValue(new Response('not-json', { status: 200 }));
+      await expect(fetchAirQuality(0, 0)).rejects.toThrow('Air Quality returned invalid JSON');
+    });
+
+    it('aborts the request when the internal timer fires', async () => {
+      vi.useFakeTimers();
+      // fetch hangs forever — the setTimeout inside fetchUpstreamJson must abort it
+      fetchMock.mockImplementation(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            (init as RequestInit).signal?.addEventListener('abort', () =>
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+            );
+          }),
+      );
+      const pending = fetchAirQuality(0, 0);
+      // Attach the rejection handler immediately so Node doesn't flag it as unhandled
+      const result = pending.catch((e: unknown) => e);
+      await vi.runAllTimersAsync();
+      const err = await result;
+      expect(err).toBeInstanceOf(UpstreamError);
+      expect((err as UpstreamError).message).toBe('Air Quality request timed out');
+      vi.useRealTimers();
+    });
   });
 
   describe('searchLocations', () => {

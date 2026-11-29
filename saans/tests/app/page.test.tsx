@@ -40,10 +40,17 @@ describe('HomePage (integration)', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/air?lat=28.61&lon=77.21', expect.anything());
 
     await user.click(screen.getByRole('button', { name: /generate my plan/i }));
-    const planRegion = await screen.findByRole('region', { name: /protect your household/i });
+    // PlanView, ImpactSimulator and CommuteCalculator are lazy-loaded inside a
+    // <Suspense> boundary; allow extra time for the dynamic chunks to resolve,
+    // especially when the test runner is slowed by coverage instrumentation.
+    const planRegion = await screen.findByRole(
+      'region',
+      { name: /protect your household/i },
+      { timeout: 10_000 },
+    );
     expect(within(planRegion).getByText('Rule-based plan')).toBeInTheDocument();
     expect(
-      await screen.findByRole('region', { name: 'Impact of Your Choices' }),
+      await screen.findByRole('region', { name: 'Impact of Your Choices' }, { timeout: 10_000 }),
     ).toBeInTheDocument();
     expect(screen.getByRole('region', { name: /commute co₂ savings/i })).toBeInTheDocument();
 
@@ -54,7 +61,7 @@ describe('HomePage (integration)', () => {
       locationName: 'Delhi',
     });
     await expectNoAxeViolations(container);
-  });
+  }, 20_000);
 
   it('shows an error when air quality cannot be loaded', async () => {
     routeFetch({

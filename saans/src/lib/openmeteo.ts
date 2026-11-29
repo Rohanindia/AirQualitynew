@@ -40,7 +40,7 @@ async function fetchUpstreamJson(url: URL, service: string): Promise<unknown> {
   }
 
   try {
-    return await res.json() as unknown;
+    return (await res.json()) as unknown;
   } catch {
     throw new UpstreamError(`${service} returned invalid JSON`);
   }
